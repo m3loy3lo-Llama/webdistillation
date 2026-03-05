@@ -11,7 +11,7 @@
 
 
 import { env, pipeline } from "@huggingface/transformers";
-        // Dynamic imports for transformers
+// Dynamic imports for transformers
 // use ES6 style import syntax (recommended)
 //import * as ort from '@xenova/ort';
 env.backends.onnx.executionProviders = ['cpu'];
@@ -22,10 +22,10 @@ import B3EmbeddingExtractor from './B3EmbeddingExtractor.js';
 import fs from 'fs/promises';
 import path from 'path';
 
-// Configure environment for local transformers use (same as xenovaLearningBot)
-env.localModelPath = process.cwd();
+// Configure environment for local transformers use
+env.localModelPath = './HuggingFaceTBSmolLM2-360M-Instruct/';
 env.allowRemoteModels = false;
-env.backends.onnx.wasm.wasmPaths = "./Model/model.onnx"
+env.backends.onnx.wasm.wasmPaths = './HuggingFaceTBSmolLM2-360M-Instruct/';
 
 
 class B3TrainingPipeline {
@@ -45,7 +45,7 @@ class B3TrainingPipeline {
         // Model loads with CPU device configuration
         this.teacherPipeline = await pipeline(
             'text-generation',
-            'Model',
+            './HuggingFaceTBSmolLM2-360M-Instruct/',
             {
                 device: 'cpu'
             }
@@ -64,6 +64,10 @@ class B3TrainingPipeline {
         console.log(`ðŸ“š Loading training corpus from ${filepath}...`);
 
         const content = await fs.readFile(filepath, 'utf8');
+        return this.loadCorpusFromContent(content);
+    }
+
+    async loadCorpusFromContent(content) {
         const sentences = content
             .split('\n')
             .map(s => s.trim())
@@ -83,7 +87,7 @@ class B3TrainingPipeline {
         const {
             batchSize = 8,
             saveIntermediateAt = 100,
-            cacheFile = './training_cache.json'
+            cacheFile = './training_cache.cache'
         } = options;
 
         console.log(`ðŸ”¬ Extracting embeddings from teacher model...`);
@@ -184,9 +188,9 @@ class B3TrainingPipeline {
      */
     async trainTinyModel(embeddingPairs, options = {}) {
         const {
-            embeddingSize = 1280, // Match GPT-2 Large's hidden size
-            hiddenSize = 304,
-            epochs = 1000,
+            embeddingSize = 960, // Match SmolLM2-360M's hidden size
+            hiddenSize = 256,
+            epochs = 100,
             learningRate = 0.002,
             validationSplit = 0.1,
             logInterval = 1,
@@ -194,9 +198,13 @@ class B3TrainingPipeline {
         } = options;
 
         console.log(`ðŸ§  Training tiny mystical model...`);
+        console.log(`   Architecture: RoPE Enabled, Heads: 15`);
 
-        // Create model with appropriate embedding size
-        this.tinyModel = new TinyMysticalModel(embeddingSize, hiddenSize);
+        // Create model with appropriate embedding size and RoPE enabled
+        this.tinyModel = new TinyMysticalModel(embeddingSize, hiddenSize, {
+            useRoPE: true,
+            numHeads: 15
+        });
 
         // Train
         const history = await this.tinyModel.trainFromEmbeddings(embeddingPairs, {
@@ -217,16 +225,21 @@ class B3TrainingPipeline {
      * Full training pipeline: corpus â†’ embeddings â†’ training â†’ save
      */
     async runFullPipeline(corpusPath, outputPath, options = {}) {
+        const sentences = await this.loadCorpus(corpusPath);
+        return this.runFullPipelineWithSentences(sentences, outputPath, options);
+    }
+
+    async runFullPipelineWithSentences(sentences, outputPath, options = {}) {
         const {
             useCachedEmbeddings = true,
-            cacheFile = './training_cache.json',
+            cacheFile = './training_cache.cache',
             hiddenSize = 128,
             epochs = 100,
             learningRate = 0.001,
             batchSize = 8
         } = options;
 
-        console.log('ðŸš€ FULL TRAINING PIPELINE START');
+        console.log('🚀 FULL TRAINING PIPELINE START');
         console.log('================================\n');
 
         // Step 1: Initialize teacher
@@ -242,7 +255,6 @@ class B3TrainingPipeline {
         }
 
         if (!embeddingPairs) {
-            const sentences = await this.loadCorpus(corpusPath);
             embeddingPairs = await this.prepareTrainingData(sentences, {
                 batchSize,
                 cacheFile
@@ -260,13 +272,13 @@ class B3TrainingPipeline {
         await tinyModel.save(outputPath);
 
         console.log('\n================================');
-        console.log('ðŸŽ‰ TRAINING PIPELINE COMPLETE!');
+        console.log('🎉 TRAINING PIPELINE COMPLETE!');
         console.log(`   Model saved to: ${outputPath}`);
         console.log(`   Parameters: ${tinyModel.countParams().toLocaleString()}`);
 
         const stats = await fs.stat(outputPath);
         console.log(`   File size: ${(stats.size / 1024).toFixed(1)}KB`);
-        console.log('\nðŸ§™â€â™‚ï¸ Your tiny mystical model is ready!');
+        console.log('\n🧙‍♂️ Your tiny mystical model is ready!');
 
         return tinyModel;
     }
@@ -315,10 +327,10 @@ if (import.meta.url === `file://${process.argv[1]}`) {
         './mystical_corpus.txt',
         './tiny-mystical-model.json',
         {
-            epochs: 1000,
+            epochs: 50,
             learningRate: 0.02,
-            batchSize: 1,
-            hiddenSize: 304
+            batchSize: 4,
+            hiddenSize: 256
         }
     );
 }

@@ -1,9 +1,9 @@
 /**
  * TINY TOKEN PREDICTOR
  * A small neural network that learns to predict next tokens
- *
- * Architecture: Embedding (1280) → Hidden (304) → Vocab (50257)
- * Total params: ~200M (vs SmolLM2's 270M)
+ * 
+ * Architecture: Embedding (960) → Hidden (256) → Vocab (49152)
+ * Total params: ~20M (Highly optimized for SmolLM2 support)
  *
  * This model can GENERATE TEXT, not just transform embeddings!
  */
@@ -11,7 +11,7 @@
 import fs from 'fs/promises';
 
 class TinyTokenPredictor {
-    constructor(vocabSize = 50257, embeddingSize = 1280, hiddenSize = 304) {
+    constructor(vocabSize = 49152, embeddingSize = 960, hiddenSize = 256) {
         this.vocabSize = vocabSize;      // Full GPT-2 vocabulary
         this.embeddingSize = embeddingSize; // Input from sentence embedding
         this.hiddenSize = hiddenSize;     // Hidden layer size
@@ -88,7 +88,8 @@ class TinyTokenPredictor {
             for (let j = 0; j < this.hiddenSize; j++) {
                 sum += hiddenAfterDropout[j] * this.W2[j * this.vocabSize + i];
             }
-            logits[i] = sum;
+            // Logit Clamping for stability
+            logits[i] = Math.max(-50, Math.min(50, sum));
         }
 
         // Apply softmax to get probabilities
@@ -336,32 +337,43 @@ class TinyTokenPredictor {
         const { probs, hidden, embedding } = forwardResult;
 
         // Gradient of cross-entropy loss w.r.t. logits
-        // For cross-entropy with softmax: grad = probs - one_hot(target)
         const gradLogits = new Float32Array(this.vocabSize);
         for (let i = 0; i < this.vocabSize; i++) {
             gradLogits[i] = probs[i];
         }
-        gradLogits[targetTokenId] -= 1.0; // Subtract 1 for the target
+        gradLogits[targetTokenId] -= 1.0;
+
+        // Gradient Clipping for stability
+        const clipVal = 1.0;
+        for (let i = 0; i < this.vocabSize; i++) {
+            gradLogits[i] = Math.max(-clipVal, Math.min(clipVal, gradLogits[i]));
+        }
 
         // Backprop through Layer 2
         const gradHidden = new Float32Array(this.hiddenSize);
         for (let i = 0; i < this.vocabSize; i++) {
+            if (gradLogits[i] === 0) continue;
+
             this.b2[i] -= learningRate * gradLogits[i];
 
             for (let j = 0; j < this.hiddenSize; j++) {
-                this.W2[j * this.vocabSize + i] -= learningRate * gradLogits[i] * hidden[j];
-                gradHidden[j] += gradLogits[i] * this.W2[j * this.vocabSize + i];
+                const weightIdx = j * this.vocabSize + i;
+                const update = learningRate * gradLogits[i] * hidden[j];
+                this.W2[weightIdx] -= update;
+                gradHidden[j] += gradLogits[i] * this.W2[weightIdx];
             }
         }
 
         // Backprop through Layer 1 (with ReLU derivative)
         if (!this.freezeEmbedding) {
             for (let i = 0; i < this.hiddenSize; i++) {
-                if (hidden[i] > 0) { // ReLU derivative: 1 if x > 0, else 0
-                    this.b1[i] -= learningRate * gradHidden[i];
+                if (hidden[i] > 0) {
+                    const g = Math.max(-clipVal, Math.min(clipVal, gradHidden[i]));
+                    this.b1[i] -= learningRate * g;
 
                     for (let j = 0; j < this.embeddingSize; j++) {
-                        this.W1[j * this.hiddenSize + i] -= learningRate * gradHidden[i] * embedding[j];
+                        const update = learningRate * g * embedding[j];
+                        this.W1[j * this.hiddenSize + i] -= update;
                     }
                 }
             }
@@ -534,6 +546,7 @@ class TinyTokenPredictor {
         let valLoss = 0;
         let valAccuracy = 0;
 
+        let nanCount = 0;
         for (const { embedding, targetTokenId } of data) {
             const { probs } = this.forward(embedding); // No training
             valLoss -= Math.log(probs[targetTokenId] + 1e-10);

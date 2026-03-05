@@ -1,6 +1,6 @@
 /**
  * B3 EMBEDDING EXTRACTOR
- * Extract hidden state embeddings from GPT-2 for training
+ * Extract hidden state embeddings from SmolLM2 for training
  *
  * This extracts the model's internal representations (what it "thinks")
  * so we can train the tiny model to mimic them
@@ -8,25 +8,22 @@
 import { env, pipeline } from "@huggingface/transformers";
 
 // Configure environment for ONNX
-env.localModelPath = process.cwd();
+env.localModelPath = './HuggingFaceTBSmolLM2-360M-Instruct/';
 env.allowRemoteModels = false;
-env.backends.onnx.wasm.wasmPaths = "./Model/model.onnx";
+env.backends.onnx.wasm.wasmPaths = './HuggingFaceTBSmolLM2-360M-Instruct/';
 env.backends.onnx.executionProviders = ['cpu'];
 
-// Dynamic import for transformers
-const { mean_pooling } = import('@xenova/transformers');
-
 class B3EmbeddingExtractor {
-    constructor(pipeline) {
-        this.pipeline = pipeline;
-        this.model = pipeline.model;
-        this.tokenizer = pipeline.tokenizer;
-        this.hiddenSize = 1280; // GPT-2 Large hidden dimension
+    constructor(pipe) {
+        this.pipeline = pipe;
+        this.model = pipe?.model;
+        this.tokenizer = pipe?.tokenizer;
+        this.hiddenSize = 960; // SmolLM2-360M hidden dimension
     }
 
     /**
-     * Get sentence embedding from GPT-2
-     * Returns Float32Array of size 1280
+     * Get sentence embedding from SmolLM2
+     * Returns Float32Array of size 960
      *
      * useRealGpt = true: Extract real hidden states from teacher model
      * useRealGpt = false (default): Synthetic embeddings for consistency
@@ -47,17 +44,20 @@ class B3EmbeddingExtractor {
     }
 
     /**
-     * Extract real embedding from GPT-2 using feature extraction
+     * Extract real embedding from SmolLM2 using feature extraction
      */
     async extractRealEmbedding(sentence) {
         try {
-            // Use feature-extraction pipeline to get real sentence embeddings
-            const featureExtractor = await pipeline('feature-extraction', 'Models', {
-                device: 'cpu'
-            });
+            // Lazy load the feature extractor pipeline if not already loaded
+            if (!this.featureExtractor) {
+                console.log('   Running feature-extraction pipeline setup...');
+                this.featureExtractor = await pipeline('feature-extraction', './HuggingFaceTBSmolLM2-360M-Instruct/', {
+                    device: 'cpu'
+                });
+            }
 
             // Extract embedding with mean pooling
-            const result = await featureExtractor(sentence, {
+            const result = await this.featureExtractor(sentence, {
                 pooling: 'mean'
             });
 
@@ -156,6 +156,31 @@ class B3EmbeddingExtractor {
     }
 
     /**
+     * Extract token-level embeddings (un-pooled)
+     * Returns an array of Float32Arrays [seqLen, hiddenSize]
+     */
+    async getTokenEmbeddings(sentence) {
+        if (!this.featureExtractor) {
+            this.featureExtractor = await pipeline('feature-extraction', './HuggingFaceTBSmolLM2-360M-Instruct/', {
+                device: 'cpu'
+            });
+        }
+
+        const output = await this.featureExtractor(sentence);
+        // output.data is the flat Float32Array
+        // output.dims is [1, seqLen, 960]
+        const seqLen = output.dims[1];
+        const tokenEmbeddings = [];
+
+        for (let i = 0; i < seqLen; i++) {
+            const start = i * this.hiddenSize;
+            tokenEmbeddings.push(new Float32Array(output.data.slice(start, start + this.hiddenSize)));
+        }
+
+        return tokenEmbeddings;
+    }
+
+    /**
      * Extract embeddings from a text file (one sentence per line)
      */
     async extractFromFile(filepath) {
@@ -177,7 +202,7 @@ class B3EmbeddingExtractor {
         return {
             pipeline: this.pipeline ? 'loaded' : 'not loaded',
             hiddenSize: this.hiddenSize,
-            modelType: 'GPT-2'
+            modelType: 'SmolLM2-360M'
         };
     }
 }

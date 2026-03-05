@@ -1,51 +1,50 @@
 #!/usr/bin/env node
 import fs from 'fs/promises';
-import path from 'path';
 import { mergePriorVersions, mergeSimpleCheckpoints } from './model-merger.js';
 import { env, pipeline } from '@huggingface/transformers';
 import TinyTokenPredictor from './TinyTokenPredictor.js';
 import GrammarInductor from './GrammarPipeline.js';
 import TinyLatentProcessor from './TinyLatentProcessor.js';
 import B3EmbeddingExtractor from './B3EmbeddingExtractor.js';
-import { AetherVocab } from './vocab-resolver.js';
+import StructureInductor from './StructureInductor.js';
 
 env.localModelPath = process.cwd();
 env.allowRemoteModels = false;
 
+const sidecarTypes = ['grammar', 'latent', 'structure', 'predictor', 'decoder', 'textgen', 'gpt-to-own', 'own-vocab'];
+
+function tokenize(text) {
+    return text.match(/[\wØΞΘΙΛπΩΨ]+|[^\s\w]/gu)?.map(w => w.toLowerCase()) || [];
+}
+
 async function main() {
-    const [, , outputPrefix, corpusPath, numCpStr, inputPrefix] = process.argv;
+    const [, , outputPrefix, corpusPath, numCpStr] = process.argv;
     const numCheckpoints = parseInt(numCpStr) || 5;
-    const searchPrefix = inputPrefix || 'unified-aether-v';
 
     if (!outputPrefix || !corpusPath) {
-        console.log('Usage: node merger-pipeline.js <output-prefix> <corpus-path> [num-checkpoints] [input-prefix]');
-        console.log('Example: node merger-pipeline.js merged-aether-v1 corpus.txt 5 unified-aether-v');
+        console.log('Usage: node merger-pipeline.js <output-prefix> <corpus-path> [num-checkpoints]');
         process.exit(1);
     }
 
     console.log('--- Æther Merger Pipeline ---');
     console.log(`Target: ${outputPrefix}`);
-    console.log(`Source Pattern: ${searchPrefix}*.json`);
     console.log(`Corpus: ${corpusPath}`);
     console.log(`Merging last ${numCheckpoints} checkpoints...\n`);
 
     // --- 1. Auto-detect Checkpoints ---
     const files = await fs.readdir('.');
     const checkpoints = files
-        .filter(f => f.startsWith(searchPrefix) && f.endsWith('.json') && f !== `${outputPrefix}.json`)
+        .filter(f => /^aether-v\d+\.aether-v$/.test(f) && !f.includes('merged'))
         .sort((a, b) => {
-            // Extract the LAST number found in the filename (usually the version)
-            const numbersA = a.match(/\d+/g);
-            const numbersB = b.match(/\d+/g);
-            const vA = numbersA ? parseInt(numbersA[numbersA.length - 1]) : 0;
-            const vB = numbersB ? parseInt(numbersB[numbersB.length - 1]) : 0;
+            const vA = parseInt(a.match(/v(\d+)/)?.[1] || 0);
+            const vB = parseInt(b.match(/v(\d+)/)?.[1] || 0);
             return vB - vA; // Newest first
         })
         .slice(0, numCheckpoints)
         .reverse(); // Standard order for merge (template is latest)
 
     if (checkpoints.length === 0) {
-        console.error(`❌ No checkpoints found matching prefix: ${searchPrefix}`);
+        console.error('❌ No checkpoints found (looking for aether-v*.aether-v)');
         process.exit(1);
     }
 
@@ -54,213 +53,301 @@ async function main() {
 
     // --- 2. Perform Merges ---
     console.log('\nMerging versions...');
-    const merged = await mergePriorVersions(checkpoints, { allowVocabExpansion: true });
+    let mainModel = await mergePriorVersions(checkpoints, { allowVocabExpansion: true });
 
-    // Merging Sidecars (Latent, Grammar, TextGen, etc.)
-    const sidecarTypes = ['latent', 'grammar', 'textgen', 'predictor', 'aether-core', 'decoder'];
+    // Merging Sidecars
     const mergedSidecars = {};
 
+    console.log('\n--- Merging Sidecars ---');
     for (const type of sidecarTypes) {
-        const sidecarPaths = checkpoints.map(cp => cp.replace('.json', `-${type}.json`));
-        console.log(`Merging ${type} sidecars...`);
-        const mergedSidecar = await mergeSimpleCheckpoints(sidecarPaths);
-        if (mergedSidecar) {
-            mergedSidecars[type] = mergedSidecar;
+        const sidecarPaths = checkpoints.map(cp => cp.replace('.aether-v', `-${type}.aether-v`));
+        console.log(`  [${type}] Checking paths...`);
+
+        try {
+            const mergedSidecar = await mergeSimpleCheckpoints(sidecarPaths);
+            if (mergedSidecar) {
+                mergedSidecars[type] = mergedSidecar;
+                console.log(`  [${type}] ✓ Merged successfully`);
+            } else {
+                console.log(`  [${type}] ⚠️  No valid files found, skipping`);
+            }
+        } catch (err) {
+            console.log(`  [${type}] ⚠️  Merge failed: ${err.message}`);
         }
     }
+    console.log('✓ Sidecar merging complete\n');
 
-    // --- 3. Fine-Tune on Mirror Samples ---
-    console.log('\n--- Fine-Tuning for Semantic Alignment ---');
+    // --- 3. Load GPT Model for Semantic Grounding ---
+    console.log('\n--- Loading GPT Model for Semantic Grounding ---');
     console.log('🔧 Loading GPT model and extractor...');
-    const gen = await pipeline('text-generation', 'Models', { device: 'cpu' });
+    const gen = await pipeline('text-generation', 'HuggingFaceTBSmolLM2-360M-Instruct', { device: 'cpu' });
     const tokenizer = gen.tokenizer;
     const extractor = new B3EmbeddingExtractor(gen);
     console.log('   ✓ GPT Model & Tokenizer ready');
 
-    console.log('Preparing mirror-samples (GPT Grounded)...');
+    // --- 4. Load Sidecars (Grammar, Latent, Structure) ---
+    console.log('\n--- Initializing Components from Sidecars ---');
 
-    // Load Grammar for training pairs
-    const grammarPath = checkpoints[checkpoints.length - 1].replace('.json', '-grammar.json');
+    // 4.1. Grammar Inductor
+    let grammarData = mergedSidecars['grammar'];
     const grammar = new GrammarInductor();
-    try {
-        await grammar.load(grammarPath);
-    } catch (e) {
-        console.warn('⚠️  Could not load grammar, using zeros for context.');
+    if (grammarData) {
+        grammar.centroids = (grammarData.centroids || []).map(c => new Float32Array(c));
+        grammar.transitions = (grammarData.transitions || []).map(row => new Float32Array(row));
+        grammar.wordToCluster = new Map(Object.entries(grammarData.wordToCluster || {}).map(([k, v]) => [k, parseInt(v)]));
+        grammar.numClusters = grammarData.numClusters || grammar.centroids.length || 64;
+        grammar.isInitialized = true;
+        console.log(`   ✓ Grammar Inductor: ${grammar.numClusters} clusters`);
+    } else {
+        grammar.numClusters = 64;
+        console.warn('   ⚠️  Grammar Inductor: using defaults');
     }
 
-    // 🧠 LATENT GROUNDING: Load Latent Processor for embedding refinement
-    const latentPath = checkpoints[checkpoints.length - 1].replace('.json', '-latent.json');
-    const latentProc = new TinyLatentProcessor(1280, 256);
-    try {
-        await latentProc.load(latentPath);
-        console.log(`   🧠 Latent Processor loaded for grounding (${latentPath})`);
-    } catch (e) {
-        console.warn(`   ⚠️ Could not load latent processor: ${e.message}`);
+    // 4.2. Latent Processor
+    let latentData = mergedSidecars['latent'];
+    const latentProc = new TinyLatentProcessor(960, 256);
+    if (latentData && latentData.W_enc) {
+        latentProc.W_enc = new Float32Array(latentData.W_enc);
+        latentProc.b_enc = new Float32Array(latentData.b_enc);
+        latentProc.W_think = new Float32Array(latentData.W_think);
+        latentProc.b_think = new Float32Array(latentData.b_think);
+        latentProc.W_dec = new Float32Array(latentData.W_dec);
+        latentProc.b_dec = new Float32Array(latentData.b_dec);
+        latentProc.initialized = true;
+        console.log(`   🧠 Latent Processor: loaded`);
+    } else {
+        latentProc.initialized = false;
+        console.warn('   ⚠️  Latent Processor: not found');
     }
 
-    // Load merged model into Predictor
-    const predictor = new TinyTokenPredictor(
-        merged.architecture.vocabSize,
-        merged.architecture.embeddingSize + grammar.numClusters,
-        merged.architecture.tokenHiddenSize || 512
-    );
-    predictor.W1 = new Float32Array(merged.weights.W_token_1);
-    predictor.b1 = new Float32Array(merged.weights.b_token_1);
-    predictor.W2 = new Float32Array(merged.weights.W_token_2);
-    predictor.b2 = new Float32Array(merged.weights.b_token_2);
+    // 4.3. Structure Inductor
+    let structureData = mergedSidecars['structure'];
+    const structure = new StructureInductor();
+    if (structureData && structureData.weights) {
+        structure.numClusters = structureData.numClusters || 64;
+        structure.hiddenSize = structureData.hiddenSize || 64;
+        structure.Wz = new Float32Array(structureData.weights.Wz);
+        structure.bz = new Float32Array(structureData.weights.bz);
+        structure.Wr = new Float32Array(structureData.weights.Wr);
+        structure.br = new Float32Array(structureData.weights.br);
+        structure.Wh = new Float32Array(structureData.weights.Wh);
+        structure.bh = new Float32Array(structureData.weights.bh);
+        structure.Wo = new Float32Array(structureData.weights.Wo);
+        structure.bo = new Float32Array(structureData.weights.bo);
+        structure.isInitialized = true;
+        console.log(`   ✓ Structure Inductor: ${structure.numClusters} clusters, ${structure.hiddenSize} hidden`);
+    } else {
+        structure.numClusters = 64;
+        structure.hiddenSize = 64;
+        console.warn('   ⚠️  Structure Inductor: using defaults');
+    }
 
-    // Generate Mirror Training Pairs
-    const corpus = await fs.readFile(corpusPath, 'utf8');
-    const lines = corpus.split('\n').filter(l => l.trim().length > 10).slice(0, 500);
-    const trainingPairs = [];
-    const wordToId = new Map(Object.entries(merged.ownVocab).map(([id, w]) => [w, parseInt(id)]));
+    // --- 5. Build Vocabulary Maps ---
+    console.log('\n--- Building Vocabulary Maps ---');
+    const ownVocab = mainModel.ownVocab;
+    const ownVocabInverse = Object.fromEntries(Object.entries(ownVocab).map(([id, w]) => [w, parseInt(id)]));
+    const vocabSize = Object.keys(ownVocab).length;
+    console.log(`   ✓ Own Vocab: ${vocabSize} words (TextGen dense IDs)`);
 
-    for (const line of lines) {
-        const tokenIds = tokenizer.encode(line);
-        if (tokenIds.length < 2) continue;
+    // --- 6. Load Predictors ---
+    console.log('\n--- Loading Predictors ---');
 
-        // Map GPT tokens to our 16-bit ownVocab via merged.vocab
-        const internalIds = tokenIds.map(gptId => merged.vocab[gptId]).filter(id => id !== undefined);
-        if (internalIds.length < 2) continue;
+    // Stage 1: Basic NTP Predictor (Teacher)
+    let predictor = null;
+    let predictorData = mergedSidecars['predictor'];
+    let gptToOwn = mergedSidecars['gpt-to-own']?.gptToOwn || {};
 
-        // Extract REAL GPT hidden state for grounding (story space alignment)
-        const groundTruthEmbedding = await extractor.getEmbedding(line, true); // 1280 dim
+    if (predictorData && predictorData.weights) {
+        predictor = new TinyTokenPredictor(
+            predictorData.architecture?.vocabSize || predictorData.vocabSize,
+            predictorData.architecture?.embeddingSize || 960,
+            predictorData.architecture?.hiddenSize || 512
+        );
+        predictor.W1 = new Float32Array(predictorData.weights.W1);
+        predictor.b1 = new Float32Array(predictorData.weights.b1);
+        predictor.W2 = new Float32Array(predictorData.weights.W2);
+        predictor.b2 = new Float32Array(predictorData.weights.b2);
+        console.log(`   ✓ NTP Predictor (Teacher) loaded: ${predictor.vocabSize} vocab`);
+    } else {
+        console.log('   ℹ️  No merged predictor sidecar found - skipping Stage 3 Teacher');
+    }
 
-        // Process reversed sequence (Mirror Mode)
-        const reversedIds = [...internalIds].reverse();
+    // Stage 2: Full TextGen Predictor (960 + grammar + structure)
+    const textgenInputSize = 960 + grammar.numClusters + structure.hiddenSize;
+    let textgen = null;
+    if (mainModel.weights.W_textgen_1) {
+        textgen = new TinyTokenPredictor(vocabSize, textgenInputSize, mainModel.architecture.textgenHiddenSize || 512);
+        textgen.W1 = new Float32Array(mainModel.weights.W_textgen_1);
+        textgen.b1 = new Float32Array(mainModel.weights.b_textgen_1);
+        textgen.W2 = new Float32Array(mainModel.weights.W_textgen_2);
+        textgen.b2 = new Float32Array(mainModel.weights.b_textgen_2);
+        console.log(`   ✓ TextGen Predictor: ${textgenInputSize}-dim input, ${vocabSize} vocab`);
+    } else {
+        console.log('   ⚠️  No TextGen weights found, skipping Stage 2 fine-tuning');
+    }
 
-        for (let i = 0; i < reversedIds.length - 1; i++) {
-            const currentId = reversedIds[i];
-            const nextId = reversedIds[i + 1];
+    // --- 7. Prepare Final Unified Model ---
+    console.log('\n--- Final Synthesis Initialized ---');
+    const finalPath = `${outputPrefix}.aether-v`;
 
-            const currentWord = merged.ownVocab[currentId];
+    // Ensure we have a decoder for the final export (naming fix)
+    const decoder = mergedSidecars['decoder'];
+    if (decoder) {
+        mainModel.charVocab = decoder.charVocab;
+        console.log('   ✓ Attached advanced decoder to unified model');
+    }
 
-            if (currentId !== undefined && nextId !== undefined) {
-                // Ground through Latent if available
-                let groundedEmbedding = groundTruthEmbedding;
-                if (latentProc.initialized) {
-                    const thought = latentProc.forward(groundTruthEmbedding, 0, 0.05);
-                    groundedEmbedding = thought.reconstruction;
-                }
+    // --- 8. Sanity Checks ---
+    const checkWeights = (w, name) => {
+        if (!w) return;
+        let sum = 0, sumSq = 0;
+        for (let i = 0; i < w.length; i++) {
+            sum += w[i];
+            sumSq += w[i] * w[i];
+        }
+        const mean = sum / w.length;
+        const variance = (sumSq / w.length) - (mean * mean);
+        console.log(`   🔸 [${name}] Mean: ${mean.toExponential(2)}, Var: ${variance.toExponential(2)}`);
+    };
 
+    if (predictor) {
+        checkWeights(predictor.W1, 'NTP.W1');
+        checkWeights(predictor.W2, 'NTP.W2');
+    }
+    if (textgen) {
+        checkWeights(textgen.W1, 'TextGen.W1');
+        checkWeights(textgen.W2, 'TextGen.W2');
+    }
+
+    // --- 9. Generate Training Pairs ---
+    console.log('\n--- Generating Training Pairs (Dual Tokenization Mode) ---');
+    const corpusContent = await fs.readFile(corpusPath, 'utf8');
+    const sonnets = corpusContent.split('\n\n').filter(s => s.trim().length > 10);
+
+    const ntpPairs = [];
+    const textgenPairs = [];
+
+    for (const text of sonnets) {
+        const words = tokenize(text);
+        if (words.length < 2) continue;
+
+        let hStruct = new Float32Array(structure.hiddenSize || 64).fill(0);
+
+        for (let i = 0; i < words.length - 1; i++) {
+            const currentWord = words[i];
+            const nextWord = words[i + 1];
+            const nextId = ownVocabInverse[nextWord];
+
+            // Get Semantic Embedding
+            const smolTokens = tokenizer.encode(currentWord);
+            const smolId = smolTokens[0];
+            let groundedEmbedding = await extractor.getEmbedding(currentWord);
+
+            // Ground through Latent
+            if (latentProc.initialized) {
+                const thought = latentProc.forward(groundedEmbedding, 0, 0.05);
+                groundedEmbedding = thought.reconstruction;
+            }
+
+            // Ensure groundedEmbedding is 960
+            if (!(groundedEmbedding instanceof Float32Array) || groundedEmbedding.length !== 960) {
+                const temp = new Float32Array(960);
+                const copySize = Math.min(groundedEmbedding.length, 960);
+                for (let j = 0; j < copySize; j++) temp[j] = groundedEmbedding[j];
+                groundedEmbedding = temp;
+            }
+
+            // === STAGE 3: NTP Pair ===
+            const ntpDenseId = gptToOwn[smolId];
+            if (predictor && ntpDenseId !== undefined && ntpDenseId < predictor.vocabSize) {
+                ntpPairs.push({
+                    embedding: groundedEmbedding,
+                    targetTokenId: ntpDenseId
+                });
+            }
+
+            // === STAGE 3.5: Full TextGen Pair (Distillation Mode) ===
+            if (textgen && predictor && grammar.isInitialized) {
                 const currentCluster = grammar.getClusterForWord(currentWord) || 0;
                 const grammarContext = grammar.getNextClusterProbs(currentCluster);
+                const structRes = structure.isInitialized ? structure.forwardStep(currentCluster, hStruct) : { hNext: hStruct };
+                hStruct = structRes.hNext;
 
-                // Input size = 1280 (Semantic/Latent) + 64 (Grammar) = 1344
-                const combinedInput = new Float32Array(1344);
-                combinedInput.set(groundedEmbedding, 0);
-                combinedInput.set(grammarContext, 1280);
+                const ntpTeacherOutput = predictor.forward(groundedEmbedding);
 
-                // TEACHER: Distribution from current predictor
-                const teacherOutput = predictor.forward(combinedInput);
-                const softTarget = new Float32Array(merged.architecture.vocabSize);
+                const studentInput = new Float32Array(textgenInputSize);
+                studentInput.set(groundedEmbedding, 0);
+                if (grammarContext) studentInput.set(grammarContext, 960);
+                if (hStruct) studentInput.set(hStruct, 960 + grammar.numClusters);
 
-                // Mirror Mix: 40% Predicted + 60% Ground-Truth (GPT)
-                const phase3Weight = 0.4;
-                const gptWeight = 0.6;
+                const mixedSoftTarget = new Float32Array(vocabSize);
+                const phase3Weight = 0.50;
+                const gptWeight = 0.50;
 
-                for (let k = 0; k < merged.architecture.vocabSize; k++) {
-                    softTarget[k] = teacherOutput.probs[k] * phase3Weight;
+                for (let k = 0; k < Math.min(vocabSize, predictor.vocabSize); k++) {
+                    mixedSoftTarget[k] = ntpTeacherOutput.probs[k] * phase3Weight;
                 }
-                softTarget[nextId] += gptWeight;
+                if (nextId !== undefined && nextId < vocabSize) mixedSoftTarget[nextId] += gptWeight;
 
-                // Normalize for Soft-Target entropy stability
                 let sum = 0;
-                for (let k = 0; k < merged.architecture.vocabSize; k++) sum += softTarget[k];
-                if (sum > 0) {
-                    for (let k = 0; k < merged.architecture.vocabSize; k++) softTarget[k] /= sum;
-                }
+                for (let k = 0; k < vocabSize; k++) sum += mixedSoftTarget[k];
+                if (sum > 0) { for (let k = 0; k < vocabSize; k++) mixedSoftTarget[k] /= sum; }
 
-                trainingPairs.push({
-                    embedding: combinedInput,
+                textgenPairs.push({
+                    embedding: studentInput,
                     targetTokenId: nextId,
-                    softTarget: softTarget
+                    softTarget: mixedSoftTarget
                 });
             }
         }
     }
 
-    if (trainingPairs.length > 0) {
-        console.log(`\nGenerated ${trainingPairs.length} pairs. Training Classifier...`);
-        await predictor.trainWithSoftTargets(trainingPairs, {
+    console.log(`\n📊 Training Pairs: ${ntpPairs.length} NTP | ${textgenPairs.length} TextGen`);
+
+    // --- 9.5. Stage 3: NTP Fine-Tuning ---
+    if (predictor && ntpPairs.length > 0) {
+        console.log('\n--- Stage 3: NTP Fine-Tuning (Teacher Alignment) ---');
+        await predictor.trainFromTeacher(ntpPairs, {
+            epochs: 2,
+            learningRate: 0.0001,
+            validationSplit: 0.1
+        });
+
+        if (mergedSidecars['predictor']) {
+            mergedSidecars['predictor'].weights = {
+                W1: Array.from(predictor.W1),
+                b1: Array.from(predictor.b1),
+                W2: Array.from(predictor.W2),
+                b2: Array.from(predictor.b2)
+            };
+        }
+    }
+
+    // --- 10. Stage 3.5: Mirror Distillation ---
+    if (textgen && textgenPairs.length > 0) {
+        console.log('\n--- Stage 3.5: Mirror Distillation (Merged NTP + GPT) ---');
+        await textgen.trainWithSoftTargets(textgenPairs, {
             epochs: 5,
             learningRate: 0.0003,
             validationSplit: 0.1
         });
 
-        // Train TextGen if available
-        if (merged.weights.W_textgen_1) {
-            console.log('Training TextGen weights...');
-            const textgen = new TinyTokenPredictor(merged.architecture.vocabSize, 1344, 512);
-            textgen.W1 = new Float32Array(merged.weights.W_textgen_1);
-            textgen.b1 = new Float32Array(merged.weights.b_textgen_1);
-            textgen.W2 = new Float32Array(merged.weights.W_textgen_2);
-            textgen.b2 = new Float32Array(merged.weights.b_textgen_2);
-
-            await textgen.trainWithSoftTargets(trainingPairs, {
-                epochs: 5,
-                learningRate: 0.0003,
-                validationSplit: 0.1
-            });
-
-            merged.weights.W_textgen_1 = Array.from(textgen.W1);
-            merged.weights.b_textgen_1 = Array.from(textgen.b1);
-            merged.weights.W_textgen_2 = Array.from(textgen.W2);
-            merged.weights.b_textgen_2 = Array.from(textgen.b2);
-        }
+        mainModel.weights.W_textgen_1 = Array.from(textgen.W1);
+        mainModel.weights.b_textgen_1 = Array.from(textgen.b1);
+        mainModel.weights.W_textgen_2 = Array.from(textgen.W2);
+        mainModel.weights.b_textgen_2 = Array.from(textgen.b2);
     }
 
-    // Update weights in merged object
-    merged.weights.W_token_1 = Array.from(predictor.W1);
-    merged.weights.b_token_1 = Array.from(predictor.b1);
-    merged.weights.W_token_2 = Array.from(predictor.W2);
-    merged.weights.b_token_2 = Array.from(predictor.b2);
+    console.log(`\n💾 Saving final unified model to: ${finalPath}`);
+    await fs.writeFile(finalPath, JSON.stringify(mainModel, null, 2));
 
-    // --- 4. Save Final Merged Model & Sidecars ---
-    const finalPath = `${outputPrefix}.json`;
-    await fs.writeFile(finalPath, JSON.stringify(merged, null, 2));
-
-    // Determine sidecar names based on chat script expectations:
-    // Chat expects: ./unified-aether-vN-own-vocab.json
-    // We'll save to both the specific prefix-based name AND the unified-aether-vN name if possible.
-    const versionMatch = outputPrefix.match(/v(\d+)/);
-    const versionSuffix = versionMatch ? `-v${versionMatch[1]}` : '';
-
-    const vocabSidecarPath = `${outputPrefix}-own-vocab.json`;
-    const compatVocabPath = `./unified-aether${versionSuffix}-own-vocab.json`;
-
-    const vocabData = JSON.stringify(merged.ownVocab, null, 2);
-    await fs.writeFile(vocabSidecarPath, vocabData);
-    if (vocabSidecarPath !== compatVocabPath) {
-        await fs.writeFile(compatVocabPath, vocabData);
-        console.log(`✅ Vocab saved (with chat-compatibility): ${compatVocabPath}`);
-    } else {
-        console.log(`✅ Vocab saved: ${vocabSidecarPath}`);
-    }
-
-    // Save grammar sidecar if available
-    const finalGrammar = mergedSidecars.grammar || (merged.weights.grammar_transitions ? {
-        centroids: merged.weights.grammar_centroids,
-        transitions: merged.weights.grammar_transitions,
-        wordToCluster: merged.weights.grammar_word_map
-    } : null);
-
-    if (finalGrammar) {
-        const grammarSidecarPath = `${outputPrefix}-grammar.json`;
-        await fs.writeFile(grammarSidecarPath, JSON.stringify(finalGrammar, null, 2));
-        console.log(`✅ Grammar sidecar saved: ${grammarSidecarPath}`);
-    }
-
-    // Save other sidecars
     for (const [type, data] of Object.entries(mergedSidecars)) {
-        if (type === 'grammar') continue; // handled above
-        const sidecarPath = `${outputPrefix}-${type}.json`;
+        const sidecarPath = `${outputPrefix}-${type}.aether-v`;
         await fs.writeFile(sidecarPath, JSON.stringify(data, null, 2));
-        console.log(`✅ Sidecar saved: ${sidecarPath}`);
     }
 
-    console.log(`\n✅ Pipeline Complete! Merged model saved to: ${finalPath}`);
-    console.log(`🚀 Try it: node unified_chat_fixed.js ${finalPath}`);
+    console.log(`\n✅ Pipeline Complete!`);
+    console.log(`🚀 node chat.js ${finalPath}`);
 }
 
 main().catch(err => {

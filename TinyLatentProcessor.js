@@ -2,16 +2,16 @@
  * TINY LATENT PROCESSOR
  * The "Brain" of Æther.
  * 
- * Compresses 1280-dim embedding -> 256-dim Latent Thought
+ * Compresses 960-dim embedding -> 256-dim Latent Thought
  * "Thinks" for N steps (Latent -> Latent recurrence)
- * Expands 256-dim Latent -> 1280-dim embedding for prediction
+ * Expands 256-dim Latent -> 960-dim embedding for prediction
  */
 
 import fs from 'fs/promises';
 import wasm from './wasm-ops.js';
 
 class TinyLatentProcessor {
-    constructor(inputDim = 1280, latentDim = 256) {
+    constructor(inputDim = 960, latentDim = 256) {
         this.inputDim = inputDim;
         this.latentDim = latentDim;
 
@@ -40,11 +40,11 @@ class TinyLatentProcessor {
     }
 
     /**
-     * Encode: Embedding (1280) -> Latent (256)
+     * Encode: Embedding (960) -> Latent (256)
      */
     encode(embedding) {
         const latent = new Float32Array(this.latentDim);
-        // Matmul: 1 x 1280 * 1280 x 256 -> 1 x 256
+        // Matmul: 1 x 960 * 960 x 256 -> 1 x 256
         wasm.matmul(embedding, this.W_enc, latent, 1, this.latentDim, this.inputDim);
 
         // Bias + Activation (Tanh for bounded latent space)
@@ -55,11 +55,11 @@ class TinyLatentProcessor {
     }
 
     /**
-     * Decode: Latent (256) -> Embedding (1280)
+     * Decode: Latent (256) -> Embedding (960)
      */
     decode(latent) {
         const embedding = new Float32Array(this.inputDim);
-        // Matmul: 1 x 256 * 256 x 1280 -> 1 x 1280
+        // Matmul: 1 x 256 * 256 x 960 -> 1 x 960
         wasm.matmul(latent, this.W_dec, embedding, 1, this.inputDim, this.latentDim);
 
         // Bias (Linear activation for embedding reconstruction)

@@ -1,0 +1,1388 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SmolLM2 | AI Chat</title>
+    <style>
+        :root {
+            --primary-color: #6366f1;
+            --primary-hover: #4f46e5;
+            --bg-color: #0f172a;
+            --chat-bg: #1e293b;
+            --text-color: #f8fafc;
+            --user-msg-bg: #6366f1;
+            --bot-msg-bg: #334155;
+        }
+
+        body {
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+            background-color: var(--bg-color);
+            color: var(--text-color);
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+            margin: 0;
+            overflow: hidden;
+        }
+
+        header {
+            padding: 1rem 2rem;
+            background: rgba(30, 41, 59, 0.8);
+            backdrop-filter: blur(10px);
+            border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }
+
+        header h1 {
+            margin: 0;
+            font-size: 1.25rem;
+            background: linear-gradient(to right, #818cf8, #c084fc);
+            -webkit-background-clip: text;
+            background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+
+        #chat-container {
+            flex: 1;
+            overflow-y: auto;
+            padding: 2rem;
+            display: flex;
+            flex-direction: column;
+            gap: 1.5rem;
+            scrollbar-width: thin;
+            scrollbar-color: rgba(255, 255, 255, 0.1) transparent;
+        }
+
+        #chat-container::-webkit-scrollbar {
+            width: 6px;
+        }
+
+        #chat-container::-webkit-scrollbar-thumb {
+            background: rgba(255, 255, 255, 0.1);
+            border-radius: 10px;
+        }
+
+        .message {
+            max-width: 80%;
+            padding: 1rem 1.25rem;
+            border-radius: 1rem;
+            line-height: 1.5;
+            font-size: 0.95rem;
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);
+            animation: fadeIn 0.3s ease-out;
+        }
+
+        @keyframes fadeIn {
+            from {
+                opacity: 0;
+                transform: translateY(10px);
+            }
+
+            to {
+                opacity: 1;
+                transform: translateY(0);
+            }
+        }
+
+        .user-message {
+            align-self: flex-end;
+            background-color: var(--user-msg-bg);
+            color: white;
+            border-bottom-right-radius: 0.25rem;
+        }
+
+        .bot-message {
+            align-self: flex-start;
+            background-color: var(--bot-msg-bg);
+            color: var(--text-color);
+            border-bottom-left-radius: 0.25rem;
+            border: 1px solid rgba(255, 255, 255, 0.05);
+        }
+
+        #input-container {
+            padding: 1.5rem 2rem;
+            background: rgba(30, 41, 59, 0.8);
+            backdrop-filter: blur(10px);
+            display: flex;
+            gap: 1rem;
+            border-top: 1px solid rgba(255, 255, 255, 0.1);
+        }
+
+        input {
+            flex: 1;
+            padding: 0.75rem 1.25rem;
+            background-color: #0f172a;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 9999px;
+            color: white;
+            outline: none;
+            transition: border-color 0.2s;
+        }
+
+        input:focus {
+            border-color: var(--primary-color);
+        }
+
+        button {
+            padding: 0.75rem 1.5rem;
+            background-color: var(--primary-color);
+            color: white;
+            border: none;
+            border-radius: 9999px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background-color 0.2s, transform 0.1s;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        #upload-btn {
+            padding: 0.75rem;
+            background-color: #334155;
+            flex-shrink: 0;
+        }
+
+        #upload-btn:hover {
+            background-color: #475569;
+        }
+
+        button:hover {
+            background-color: var(--primary-hover);
+        }
+
+        button:active {
+            transform: scale(0.95);
+        }
+
+        button:disabled {
+            background-color: #475569;
+            cursor: not-allowed;
+        }
+
+        .status-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background-color: #22c55e;
+            display: inline-block;
+            margin-right: 0.5rem;
+            box-shadow: 0 0 8px #22c55e;
+        }
+
+        #training-overlay {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(8, 10, 20, 0.9);
+            backdrop-filter: blur(15px);
+            display: none;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            z-index: 1000;
+            color: #fff;
+            overflow: hidden;
+        }
+
+        #training-canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: -1;
+        }
+
+        .loader-container {
+            position: relative;
+            width: 80%;
+            max-width: 500px;
+            background: rgba(15, 23, 42, 0.7);
+            border-radius: 20px;
+            padding: 2.5rem;
+            text-align: center;
+            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.8),
+                inset 0 0 20px rgba(129, 140, 248, 0.1);
+            border: 1px solid rgba(129, 140, 248, 0.2);
+            z-index: 1001;
+        }
+
+        .progress-bar {
+            width: 100%;
+            height: 12px;
+            background: rgba(0, 0, 0, 0.3);
+            border-radius: 6px;
+            margin: 1.5rem 0;
+            overflow: hidden;
+            position: relative;
+        }
+
+        .progress-fill {
+            width: 0%;
+            height: 100%;
+            background: linear-gradient(90deg, #818cf8, #c084fc);
+            box-shadow: 0 0 15px rgba(129, 140, 248, 0.6);
+            transition: width 0.3s ease;
+        }
+
+        .training-status {
+            font-family: 'Space Mono', monospace;
+            font-size: 0.9rem;
+            color: #94a3b8;
+            margin-top: 1rem;
+        }
+
+        .glow-text {
+            text-shadow: 0 0 10px rgba(167, 139, 250, 0.8);
+            font-weight: 600;
+        }
+
+        #settings-panel {
+            position: fixed;
+            top: 80px;
+            right: 20px;
+            width: 350px;
+            max-height: 80vh;
+            background: rgba(15, 23, 42, 0.95);
+            backdrop-filter: blur(20px);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 16px;
+            padding: 1.5rem;
+            display: none;
+            flex-direction: column;
+            gap: 1.2rem;
+            z-index: 100;
+            box-shadow: 0 10px 25px rgba(0, 0, 0, 0.6);
+            overflow-y: auto;
+        }
+
+        #settings-panel::-webkit-scrollbar {
+            width: 6px;
+        }
+
+        #settings-panel::-webkit-scrollbar-thumb {
+            background: rgba(255, 255, 255, 0.1);
+            border-radius: 3px;
+        }
+
+        .phase-header {
+            font-size: 0.7rem;
+            text-transform: uppercase;
+            letter-spacing: 0.1rem;
+            color: #818cf8;
+            border-bottom: 1px solid rgba(129, 140, 248, 0.2);
+            padding-bottom: 0.2rem;
+            margin-top: 0.5rem;
+        }
+
+        .setting-group {
+            display: flex;
+            flex-direction: column;
+            gap: 0.5rem;
+        }
+
+        .setting-group label {
+            font-size: 0.8rem;
+            color: #94a3b8;
+            font-family: 'Space Mono', monospace;
+        }
+
+        .setting-group input,
+        .setting-group select {
+            background: rgba(0, 0, 0, 0.2);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            color: #fff;
+            padding: 0.5rem;
+            border-radius: 8px;
+            outline: none;
+        }
+
+        .toggle-container {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }
+
+        .switch {
+            position: relative;
+            display: inline-block;
+            width: 44px;
+            height: 24px;
+        }
+
+        .switch input {
+            opacity: 0;
+            width: 0;
+            height: 0;
+        }
+
+        .slider {
+            position: absolute;
+            cursor: pointer;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background-color: #334155;
+            transition: .4s;
+            border-radius: 24px;
+        }
+
+        .slider:before {
+            position: absolute;
+            content: "";
+            height: 18px;
+            width: 18px;
+            left: 3px;
+            bottom: 3px;
+            background-color: white;
+            transition: .4s;
+            border-radius: 50%;
+        }
+
+        input:checked+.slider {
+            background-color: #818cf8;
+        }
+
+        input:checked+.slider:before {
+            transform: translateX(20px);
+        }
+
+        /* Tabs Interface */
+        .tabs-header {
+            display: flex;
+            gap: 1rem;
+            margin-bottom: 1rem;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+        }
+
+        .tab-btn {
+            background: none;
+            border: none;
+            color: #94a3b8;
+            padding: 0.5rem 1rem;
+            cursor: pointer;
+            font-family: 'Space Mono', monospace;
+            font-size: 0.8rem;
+            transition: color 0.2s, border-bottom 0.2s;
+            border-bottom: 2px solid transparent;
+        }
+
+        .tab-btn.active {
+            color: #818cf8;
+            border-bottom: 2px solid #818cf8;
+        }
+
+        .tab-content {
+            display: none;
+            flex-direction: column;
+            gap: 1.2rem;
+        }
+
+        .tab-content.active {
+            display: flex;
+        }
+    </style>
+</head>
+
+<body>
+    <div id="training-overlay">
+        <canvas id="training-canvas"></canvas>
+        <div class="loader-container">
+            <h2 class="glow-text">🌀 Distilling Mystical Knowledge</h2>
+            <p id="distill-filename" style="color: #818cf8; margin-bottom: 0.5rem;"></p>
+            <div class="progress-bar">
+                <div id="progress-fill" class="progress-fill"></div>
+            </div>
+            <p id="training-status-text" class="training-status">Initializing teacher model...</p>
+        </div>
+    </div>
+
+    <header>
+        <h1>SmolLM2 | AI Chat</h1>
+        <div style="display: flex; align-items: center; gap: 1rem;">
+            <button id="settings-toggle"
+                style="background: none; border: none; color: #94a3b8; cursor: pointer; display: flex; align-items: center;"
+                title="Laboratory Settings">
+                <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none"
+                    stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="12" cy="12" r="3"></circle>
+                    <path
+                        d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z">
+                    </path>
+                </svg>
+            </button>
+            <div
+                style="display: flex; align-items: center; gap: 0.5rem; background: rgba(0,0,0,0.2); padding: 0.3rem 0.8rem; border-radius: 9999px; border: 1px solid rgba(255,255,255,0.1);">
+                <span class="status-dot"></span>
+                <select id="chat-model-select"
+                    style="background: none; border: none; color: #fff; font-size: 0.85rem; outline: none; cursor: pointer;">
+                    <option value="aether-v9.aether-v">Loading...</option>
+                </select>
+            </div>
+            <div
+                style="display: flex; align-items: center; gap: 0.5rem; background: rgba(0,0,0,0.2); padding: 0.3rem 0.8rem; border-radius: 9999px; border: 1px solid rgba(255,255,255,0.1);">
+                <label
+                    style="font-size: 0.75rem; color: #94a3b8; display: flex; align-items: center; gap: 0.3rem; cursor: pointer;">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none"
+                        stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+                        <circle cx="12" cy="12" r="3"></circle>
+                    </svg>
+                    Vision
+                    <input type="checkbox" id="vision-pipeline-toggle" style="width: auto; height: auto;">
+                </label>
+            </div>
+        </div>
+    </header>
+
+    <div id="settings-panel">
+        <h3 class="glow-text" style="margin-bottom: 0.5rem;">⚙️ Laboratory & Chat Config</h3>
+
+        <div class="tabs-header">
+            <button class="tab-btn active" data-tab="laboratory">Laboratory</button>
+            <button class="tab-btn" data-tab="chat-params">Chat Parameters</button>
+        </div>
+
+        <div id="laboratory" class="tab-content active">
+            <div class="phase-header">Setup & Continuity</div>
+            <div class="setting-group">
+                <label>Model Prefix</label>
+                <input type="text" id="param-prefix" value="aether-v9">
+            </div>
+            <div class="setting-group">
+                <label>Default Corpus</label>
+                <input type="text" id="param-corpus" value="./mystical_corpus.txt">
+            </div>
+            <div class="setting-group">
+                <label>Teacher (Old Model)</label>
+                <div style="display: flex; gap: 0.5rem;">
+                    <input type="text" id="param-old-model" value="./aether-v9.aether-v" style="flex: 1;">
+                    <button id="auto-detect-btn" title="Auto Detect Previous"
+                        style="padding: 0.5rem; background: #334155;">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none"
+                            stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <polyline points="23 4 23 10 17 10"></polyline>
+                            <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+                        </svg>
+                    </button>
+                </div>
+            </div>
+            <div class="setting-group">
+                <label>Model Extension</label>
+                <div style="display: flex; gap: 1rem; align-items: center; font-size: 0.8rem; color: #94a3b8;">
+                    <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer;">
+                        <input type="radio" name="model-extension" value=".aether-v" checked> .aether-v
+                    </label>
+                    <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer;">
+                        <input type="radio" name="model-extension" value=".json"> .json
+                    </label>
+                </div>
+            </div>
+
+            <button id="distill-btn"
+                style="background: linear-gradient(135deg, #6366f1, #8b5cf6); color: white; border: none; padding: 0.8rem; border-radius: 8px; cursor: pointer; margin-top: 0.5rem; font-family: 'Space Mono', monospace; font-size: 0.9rem; width: 100%; display: flex; align-items: center; justify-content: center; gap: 0.5rem; box-shadow: 0 4px 12px rgba(99, 102, 241, 0.4);">
+                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none"
+                    stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="12" cy="12" r="10"></circle>
+                    <path d="M12 8l4 4-4 4M8 12h8"></path>
+                </svg>
+                Start Continual Training
+            </button>
+
+            <!-- Autonomous Orchestrator [NEW] -->
+            <div
+                style="margin-top: 1.5rem; padding: 1rem; background: rgba(0,0,0,0.3); border: 1px dashed rgba(255,255,255,0.2); border-radius: 12px;">
+                <h4 style="color: #c084fc; margin-bottom: 0.5rem; display: flex; align-items: center; gap: 0.5rem;">
+                    <span style="font-size: 1.2rem;">♾️</span> Autonomous Orchestrator
+                </h4>
+                <p style="font-size: 0.7rem; color: #94a3b8; margin-bottom: 0.8rem;">Batch-train models from a folder
+                    autonomously.</p>
+
+                <div class="setting-group" style="margin-bottom: 1rem;">
+                    <label style="font-size: 0.7rem;">Corpus Directory</label>
+                    <input type="text" id="auto-input-dir" value="./input_corpus"
+                        style="padding: 0.4rem; font-size: 0.8rem;">
+                </div>
+
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin-bottom: 1rem;">
+                    <div class="setting-group">
+                        <label style="font-size: 0.7rem;">Merge Every N</label>
+                        <input type="number" id="auto-merge-threshold" value="5" min="2" style="padding: 0.3rem;">
+                    </div>
+                    <div class="setting-group">
+                        <label style="font-size: 0.7rem;">Vision Fallback</label>
+                        <div style="display: flex; align-items: center; height: 100%;">
+                            <input type="checkbox" id="auto-vision-fallback" checked>
+                        </div>
+                    </div>
+                </div>
+
+                <div style="display: flex; gap: 0.5rem;">
+                    <button id="start-autonomous-btn"
+                        style="flex: 1; background: #059669; color: white; padding: 0.5rem; border: none; border-radius: 6px; cursor: pointer; font-size: 0.8rem;">Start
+                        Loop</button>
+                    <button id="stop-autonomous-btn"
+                        style="flex: 1; background: #dc2626; color: white; padding: 0.5rem; border: none; border-radius: 6px; cursor: pointer; font-size: 0.8rem; display: none;">Stop
+                        Loop</button>
+                </div>
+
+                <div style="display: flex; gap: 0.5rem; margin-top: 0.5rem;">
+                    <button id="finalize-auto-btn" title="Merge remaining checkpoints"
+                        style="flex: 1; background: #4b5563; color: white; padding: 0.4rem; border: none; border-radius: 6px; cursor: pointer; font-size: 0.7rem;">Finalize
+                        Batch</button>
+                    <button id="great-synthesis-btn" title="Merge all stable models into Final"
+                        style="flex: 1; background: #7c3aed; color: white; padding: 0.4rem; border: none; border-radius: 6px; cursor: pointer; font-size: 0.7rem;">Great
+                        Synthesis</button>
+                    <button id="test-vision-btn" title="Verify Vision Model & Embeddings"
+                        style="flex: 1; background: #0ea5e9; color: white; padding: 0.4rem; border: none; border-radius: 6px; cursor: pointer; font-size: 0.7rem;">Test
+                        Vision</button>
+                </div>
+
+                <div id="auto-status"
+                    style="margin-top: 0.8rem; font-size: 0.75rem; color: #10b981; display: none; align-items: center; gap: 0.4rem;">
+                    <span
+                        style="display: inline-block; width: 6px; height: 6px; background: #10b981; border-radius: 50%;"
+                        class="pulse-dot"></span>
+                    <span id="auto-status-text">Scanning for data...</span>
+                </div>
+            </div>
+
+            <div class="phase-header">Phase 1: Æther Core (Evolution)</div>
+            <div class="setting-group">
+                <label>Epochs</label>
+                <input type="number" id="phase1-epochs" value="30">
+            </div>
+            <div class="setting-group">
+                <label>Learning Rate</label>
+                <input type="number" id="phase1-lr" value="0.04" step="0.01">
+            </div>
+            <div class="setting-group">
+                <label>Hidden Size</label>
+                <input type="number" id="phase1-hidden" value="512">
+            </div>
+            <div class="setting-group">
+                <label>Window Size</label>
+                <input type="number" id="phase1-window" value="50">
+            </div>
+
+            <div class="phase-header">Phase 1.2: Basic Decoder (Babbling)</div>
+            <div class="setting-group">
+                <label>Epochs</label>
+                <input type="number" id="phase12-epochs" value="25">
+            </div>
+            <div class="setting-group">
+                <label>Learning Rate</label>
+                <input type="number" id="phase12-lr" value="0.004" step="0.001">
+            </div>
+
+            <div class="phase-header">Phase 1.5: Brain & Structure (Consolidated)</div>
+            <div class="setting-group">
+                <label>Epochs</label>
+                <input type="number" id="phase15-epochs" value="20">
+            </div>
+
+            <div class="phase-header">Phase 2: Advanced Decoder (Refinement)</div>
+            <div class="setting-group">
+                <label>Max Samples</label>
+                <input type="number" id="phase2-samples" value="20000">
+            </div>
+            <div class="setting-group">
+                <label>Epochs</label>
+                <input type="number" id="phase2-epochs" value="20">
+            </div>
+            <div class="setting-group">
+                <label>Learning Rate</label>
+                <input type="number" id="phase2-lr" value="0.004" step="0.001">
+            </div>
+            <div class="setting-group">
+                <label>Hangman Rounds</label>
+                <input type="number" id="phase2-rounds" value="5">
+            </div>
+
+            <div class="phase-header">Phase 3: Basic Predictor (Semantic Mouth)</div>
+            <div class="setting-group">
+                <label>Batch Size (Sonnets)</label>
+                <input type="number" id="phase3-batch" value="50">
+            </div>
+            <div class="setting-group">
+                <label>Batch Epochs</label>
+                <input type="number" id="phase3-epochs" value="3">
+            </div>
+            <div class="setting-group">
+                <label>Predictor LR</label>
+                <input type="number" id="phase3-lr" value="0.0004" step="0.0001">
+            </div>
+
+            <div class="phase-header">Phase 3.5: Text Generation (Advanced Synthesis)</div>
+            <div class="setting-group">
+                <label>TextGen Epochs</label>
+                <input type="number" id="phase35-epochs" value="10">
+            </div>
+            <div class="setting-group">
+                <label>TextGen LR</label>
+                <input type="number" id="phase35-lr" value="0.0003" step="0.0001">
+            </div>
+
+            <div class="phase-header">Phase 4: Merging & Synthesis</div>
+            <div class="setting-group">
+                <label>Checkpoints to Merge</label>
+                <div id="merge-candidates-container"
+                    style="display: flex; flex-direction: column; gap: 0.2rem; max-height: 150px; overflow-y: auto; background: rgba(0,0,0,0.2); padding: 0.5rem; border-radius: 8px; border: 1px solid rgba(255,255,255,0.1);">
+                    <!-- Candidates will be populated here -->
+                    <p style="font-size: 0.7rem; color: #64748b;">Loading models...</p>
+                </div>
+            </div>
+            <div class="setting-group">
+                <label>Synthesis Prefix</label>
+                <input type="text" id="merger-prefix" value="aether-stable-v1">
+            </div>
+            <button id="merge-btn"
+                style="background: #10b981; color: white; border: none; padding: 0.5rem; border-radius: 8px; cursor: pointer; margin-top: 0.5rem; font-family: 'Space Mono', monospace; font-size: 0.8rem;">
+                Synthesize Stable Model
+            </button>
+        </div>
+
+        <div id="chat-params" class="tab-content">
+            <div class="phase-header">Generation Parameters</div>
+            <div class="setting-group">
+                <label>Max Tokens</label>
+                <input type="number" id="chat-max-tokens" value="128" min="1" max="1024">
+            </div>
+            <div class="setting-group">
+                <label>Temperature</label>
+                <input type="number" id="chat-temp" value="0.9" step="0.1" min="0" max="2">
+            </div>
+            <div class="setting-group">
+                <label>Top P</label>
+                <input type="number" id="chat-top-p" value="0.7" step="0.05" min="0" max="1">
+            </div>
+            <div class="setting-group">
+                <label>Top K</label>
+                <input type="number" id="chat-top-k" value="20" min="1" max="100">
+            </div>
+            <div class="setting-group">
+                <label>Repetition Penalty</label>
+                <input type="number" id="chat-rep-penalty" value="1.15" step="0.05" min="1" max="2">
+            </div>
+
+            <div class="phase-header">Latent Thinking & Regeneration</div>
+            <div class="setting-group">
+                <div class="toggle-container">
+                    <label>Project-Wide Context (RAG-lite)</label>
+                    <label class="switch" style="width: 44px; height: 24px;">
+                        <input type="checkbox" id="chat-project-context">
+                        <span class="slider"></span>
+                    </label>
+                </div>
+            </div>
+            <div class="setting-group">
+                <div class="toggle-container">
+                    <label>Regenerative Mode</label>
+                    <label class="switch" style="width: 44px; height: 24px;">
+                        <input type="checkbox" id="chat-regenerative" checked>
+                        <span class="slider"></span>
+                    </label>
+                </div>
+            </div>
+            <div class="setting-group">
+                <label>Regeneration Candidates</label>
+                <input type="number" id="chat-regen-candidates" value="5" min="1" max="20">
+            </div>
+            <div class="setting-group">
+                <label>Thinking Steps</label>
+                <input type="number" id="chat-latent-steps" value="12" min="0" max="100">
+            </div>
+            <div class="setting-group">
+                <label>Thinking Alpha</label>
+                <input type="number" id="chat-latent-alpha" value="0.15" step="0.05" min="0" max="1">
+            </div>
+
+            <div class="phase-header">Sidecar Weights (3.5 Influence)</div>
+            <div class="setting-group">
+                <label>Grammar Weight</label>
+                <input type="range" id="chat-grammar-weight" min="0" max="1" step="0.05" value="0.3">
+            </div>
+            <div class="setting-group">
+                <label>Structure Weight</label>
+                <input type="range" id="chat-structure-weight" min="0" max="1" step="0.05" value="0.3">
+            </div>
+            <div class="setting-group">
+                <label>Latent Weight</label>
+                <input type="range" id="chat-latent-weight" min="0" max="1" step="0.05" value="0.4">
+            </div>
+        </div>
+
+        <hr style="border: 0; border-top: 1px solid rgba(255,255,255,0.1); margin: 0.5rem 0;">
+
+        <p style="font-size: 0.7rem; color: #64748b; margin-top: 1rem;">
+            Configure your Æther manifestation parameters.
+        </p>
+    </div>
+    <div id="chat-container"></div>
+    <div id="input-container">
+        <input type="file" id="file-input" accept=".txt" style="display: none;">
+        <button id="upload-btn" title="Add to Context">
+            <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none"
+                stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path
+                    d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48">
+                </path>
+            </svg>
+        </button>
+        <input type="text" id="user-input" placeholder="Type a message..." autocomplete="off">
+        <button id="send-btn">Send</button>
+    </div>
+
+    <script>
+        const chatContainer = document.getElementById('chat-container');
+        const userInput = document.getElementById('user-input');
+        const sendBtn = document.getElementById('send-btn');
+        const fileInput = document.getElementById('file-input');
+        const uploadBtn = document.getElementById('upload-btn');
+        const distillBtn = document.getElementById('distill-btn');
+
+        const settingsToggle = document.getElementById('settings-toggle');
+        const settingsPanel = document.getElementById('settings-panel');
+        const toggleAetherChat = document.getElementById('toggle-aether-chat');
+
+        const paramPrefix = document.getElementById('param-prefix');
+        const paramCorpus = document.getElementById('param-corpus');
+        const paramOldModel = document.getElementById('param-old-model');
+
+        const phase1Epochs = document.getElementById('phase1-epochs');
+        const phase1LR = document.getElementById('phase1-lr');
+        const phase12Epochs = document.getElementById('phase12-epochs');
+        const phase12LR = document.getElementById('phase12-lr');
+        const phase15Epochs = document.getElementById('phase15-epochs');
+        const phase2Samples = document.getElementById('phase2-samples');
+        const phase2Epochs = document.getElementById('phase2-epochs');
+        const phase2LR = document.getElementById('phase2-lr');
+        const phase3Batch = document.getElementById('phase3-batch');
+        const phase3Epochs = document.getElementById('phase3-epochs');
+        const phase3LR = document.getElementById('phase3-lr');
+        const phase35LR = document.getElementById('phase35-lr');
+
+        const mergeBtn = document.getElementById('merge-btn');
+        const mergeCandidatesContainer = document.getElementById('merge-candidates-container');
+        const mergerPrefix = document.getElementById('merger-prefix');
+        const chatModelSelect = document.getElementById('chat-model-select');
+
+        const messages = [];
+        const trainingOverlay = document.getElementById('training-overlay');
+        const progressFill = document.getElementById('progress-fill');
+        const statusText = document.getElementById('training-status-text');
+        const distillFilename = document.getElementById('distill-filename');
+        let mode = 'context';
+
+        async function loadModels() {
+            try {
+                const response = await fetch('http://localhost:3000/models');
+                const data = await response.json();
+                if (data.models) {
+                    // Update Chat Model Select
+                    chatModelSelect.innerHTML = '';
+                    data.models.forEach(model => {
+                        const option = document.createElement('option');
+                        option.value = model;
+                        option.textContent = model;
+                        chatModelSelect.appendChild(option);
+                    });
+
+                    // Update Merge Candidates
+                    mergeCandidatesContainer.innerHTML = '';
+                    data.models.forEach(model => {
+                        const div = document.createElement('div');
+                        div.className = 'toggle-container';
+                        div.style.marginBottom = '0.2rem';
+                        div.innerHTML = `
+                            <label style="font-size: 0.7rem; cursor: pointer;">${model}</label>
+                            <label class="switch" style="width: 34px; height: 18px;">
+                                <input type="checkbox" class="merge-checkbox" value="${model}">
+                                <span class="slider" style="border-radius: 18px;"></span>
+                            </label>
+                        `;
+                        // Adjust slider inner circle for smaller switch
+                        const slider = div.querySelector('.slider');
+                        const style = document.createElement('style');
+                        style.textContent = `
+                            .switch input:checked + .slider:before { transform: translateX(16px); }
+                            .slider:before { height: 12px; width: 12px; left: 3px; bottom: 3px; }
+                        `;
+                        div.appendChild(style);
+                        mergeCandidatesContainer.appendChild(div);
+                    });
+                }
+            } catch (err) {
+                console.error('Failed to load models:', err);
+            }
+        }
+
+        loadModels();
+
+        settingsToggle.addEventListener('click', () => {
+            const isVisible = settingsPanel.style.display === 'flex';
+            settingsPanel.style.display = isVisible ? 'none' : 'flex';
+            if (!isVisible) loadModels(); // Refresh on open
+        });
+
+        // Tab Switching Logic
+        const tabBtns = document.querySelectorAll('.tab-btn');
+        const tabContents = document.querySelectorAll('.tab-content');
+
+        tabBtns.forEach(btn => {
+            btn.addEventListener('click', () => {
+                const tabId = btn.getAttribute('data-tab');
+
+                tabBtns.forEach(b => b.classList.remove('active'));
+                tabContents.forEach(c => c.classList.remove('active'));
+
+                btn.classList.add('active');
+                document.getElementById(tabId).classList.add('active');
+            });
+        });
+
+        document.addEventListener('click', (e) => {
+            if (!settingsPanel.contains(e.target) && !settingsToggle.contains(e.target)) {
+                settingsPanel.style.display = 'none';
+            }
+        });
+
+        function setTrainingStatus(text, progress) {
+            statusText.textContent = text;
+            progressFill.style.width = `${progress}%`;
+        }
+
+        uploadBtn.addEventListener('click', () => {
+            mode = 'context';
+            fileInput.click();
+        });
+
+        distillBtn.addEventListener('click', () => {
+            mode = 'distill';
+            fileInput.click();
+        });
+
+        // --- Animation Engine ---
+        const canvas = document.getElementById('training-canvas');
+        const ctx = canvas.getContext('2d');
+        let currentPhase = 'Idle';
+        let particles = [];
+        let discoveredWords = [];
+        let animationFrame;
+
+        function resizeCanvas() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+        }
+        window.addEventListener('resize', resizeCanvas);
+        resizeCanvas();
+
+        class Particle {
+            constructor(type = 'default') {
+                this.type = type;
+                this.reset();
+            }
+            reset() {
+                this.x = Math.random() * canvas.width;
+                this.y = Math.random() * canvas.height;
+                this.vx = (Math.random() - 0.5) * 2;
+                this.vy = (Math.random() - 0.5) * 2;
+                this.size = Math.random() * 3 + 1;
+                this.color = `hsla(${220 + Math.random() * 40}, 70%, 70%, ${Math.random() * 0.5 + 0.2})`;
+                this.life = 1;
+
+                if (this.type === 'neural') {
+                    this.color = `hsla(${180 + Math.random() * 40}, 80%, 60%, 0.8)`;
+                } else if (this.type === 'mirror') {
+                    this.color = `rgba(255, 255, 255, ${Math.random() * 0.5 + 0.3})`;
+                }
+            }
+            update() {
+                if (currentPhase === 'Phase 1.5') { // Atoms Crashing
+                    this.vx *= 1.1;
+                    this.vy *= 1.1;
+                    if (Math.abs(this.vx) > 15) this.vx *= 0.3;
+                    if (Math.abs(this.vy) > 15) this.vy *= 0.3;
+                } else if (currentPhase === 'Phase 3') { // Neural Firing
+                    if (Math.random() < 0.05) {
+                        this.vx = (Math.random() - 0.5) * 20;
+                        this.vy = (Math.random() - 0.5) * 20;
+                    }
+                    this.vx *= 0.85;
+                    this.vy *= 0.85;
+                } else if (currentPhase === 'Phase 3.5') { // Mirror Reflecting
+                    this.vx *= 0.95;
+                    this.vy *= 0.95;
+                } else if (currentPhase === 'Synthesis') { // Swirling Vortex
+                    const dx = canvas.width / 2 - this.x;
+                    const dy = canvas.height / 2 - this.y;
+                    const dist = Math.sqrt(dx * dx + dy * dy);
+                    const angle = Math.atan2(dy, dx);
+                    this.vx += Math.cos(angle + 0.3) * (600 / dist);
+                    this.vy += Math.sin(angle + 0.3) * (600 / dist);
+                    this.vx *= 0.92;
+                    this.vy *= 0.92;
+                } else {
+                    this.vx *= 0.98;
+                    this.vy *= 0.98;
+                }
+
+                this.x += this.vx;
+                this.y += this.vy;
+
+                if (this.x < -100 || this.x > canvas.width + 100 || this.y < -100 || this.y > canvas.height + 100) {
+                    this.reset();
+                }
+            }
+            draw() {
+                ctx.shadowBlur = (currentPhase === 'Phase 3') ? 15 : 0;
+                ctx.shadowColor = this.color;
+                ctx.fillStyle = this.color;
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.shadowBlur = 0;
+            }
+        }
+
+        const glyphs = "ØΞΘΙΛπΩΨ0123456789";
+        class MatrixGlyph {
+            constructor() {
+                this.reset();
+            }
+            reset() {
+                this.x = Math.random() * canvas.width;
+                this.y = -Math.random() * canvas.height;
+                this.vy = Math.random() * 4 + 2;
+                this.word = (discoveredWords.length > 0 && Math.random() < 0.5)
+                    ? discoveredWords[Math.floor(Math.random() * discoveredWords.length)]
+                    : glyphs[Math.floor(Math.random() * glyphs.length)];
+                this.opacity = Math.random() * 0.5 + 0.5;
+            }
+            update() {
+                this.y += this.vy;
+                if (this.y > canvas.height) this.reset();
+            }
+            draw() {
+                ctx.font = '14px "Space Mono", monospace';
+                ctx.fillStyle = `rgba(129, 140, 248, ${this.opacity})`;
+                if (this.word.length > 1) {
+                    for (let i = 0; i < this.word.length; i++) {
+                        ctx.fillText(this.word[i], this.x, this.y + i * 20);
+                    }
+                } else {
+                    ctx.fillText(this.word, this.x, this.y);
+                }
+            }
+        }
+
+        function initParticles(count, type = 'default') {
+            particles = [];
+            for (let i = 0; i < count; i++) particles.push(new Particle(type));
+        }
+
+        function initMatrix(count) {
+            particles = [];
+            for (let i = 0; i < count; i++) particles.push(new MatrixGlyph());
+        }
+
+        function animate() {
+            ctx.fillStyle = 'rgba(8, 10, 20, 0.2)'; // Heavy trail
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            if (currentPhase === 'Phase 2') {
+                particles.forEach(p => { p.update(); p.draw(); });
+            } else {
+                particles.forEach(p => { p.update(); p.draw(); });
+                // Connectome bonds
+                if (['Phase 1', 'Phase 2.5', 'Phase 2.7'].includes(currentPhase)) {
+                    ctx.strokeStyle = currentPhase === 'Phase 1' ? 'rgba(129, 140, 248, 0.15)' : 'rgba(167, 139, 250, 0.25)';
+                    ctx.lineWidth = 0.8;
+                    const maxDist = currentPhase === 'Phase 1' ? 120 : 180;
+                    for (let i = 0; i < particles.length; i += 2) {
+                        for (let j = i + 1; j < particles.length; j += 2) {
+                            const dx = particles[i].x - particles[j].x;
+                            const dy = particles[i].y - particles[j].y;
+                            const dist = Math.sqrt(dx * dx + dy * dy);
+                            if (dist < maxDist) {
+                                ctx.beginPath();
+                                ctx.moveTo(particles[i].x, particles[i].y);
+                                ctx.lineTo(particles[j].x, particles[j].y);
+                                ctx.stroke();
+                            }
+                        }
+                    }
+                }
+
+                if (currentPhase === 'Phase 3.5') {
+                    ctx.save();
+                    ctx.globalAlpha = 0.4;
+                    ctx.translate(canvas.width, 0);
+                    ctx.scale(-1, 1);
+                    particles.forEach(p => p.draw());
+                    ctx.restore();
+                }
+            }
+
+            animationFrame = requestAnimationFrame(animate);
+        }
+
+        // --- SSE Progress Listener ---
+        const eventSource = new EventSource('http://localhost:3000/progress');
+        eventSource.onmessage = (event) => {
+            const data = JSON.parse(event.data);
+
+            if (data.words) {
+                discoveredWords = data.words;
+                console.log(`Received ${discoveredWords.length} words from vocab`);
+            }
+
+            if (data.phase) {
+                if (data.phase !== currentPhase) {
+                    currentPhase = data.phase;
+                    console.log(`Phase Shift: ${currentPhase}`);
+
+                    if (currentPhase === 'Phase 2') initMatrix(40);
+                    else if (currentPhase === 'Phase 3') initParticles(150, 'neural');
+                    else if (currentPhase === 'Phase 3.5') initParticles(100, 'mirror');
+                    else if (particles.length === 0 || particles[0] instanceof MatrixGlyph) initParticles(100);
+                }
+                if (data.phase === 'Autonomous') {
+                    autoStatus.style.display = 'flex';
+                    autoStatusText.textContent = data.status;
+                } else {
+                    setTrainingStatus(data.status || data.phase, data.progress);
+                }
+            }
+
+            if (data.error) {
+                trainingOverlay.style.display = 'none';
+                stopAnimation();
+                addMessage(`❌ Training Error: ${data.error}`, 'bot');
+            }
+        };
+
+        function startAnimation(initialPhase) {
+            currentPhase = initialPhase;
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            if (currentPhase === 'Phase 2') initMatrix(40);
+            else initParticles(100);
+            animate();
+        }
+
+        function stopAnimation() {
+            cancelAnimationFrame(animationFrame);
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            particles = [];
+            currentPhase = 'Idle';
+        }
+
+        fileInput.addEventListener('change', async (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+
+            const reader = new FileReader();
+            reader.onload = async (event) => {
+                const content = event.target.result;
+
+                if (mode === 'context') {
+                    addMessage(`Uploaded file to context: ${file.name}`, 'user');
+                    messages.push({
+                        role: 'user',
+                        content: `Context from uploaded file "${file.name}":\n\n${content}\n\nI have provided the contents above.`
+                    });
+                    addMessage(`Added ${file.name} to chat context.`, 'bot');
+                } else if (mode === 'distill') {
+                    distillFilename.textContent = file.name;
+                    trainingOverlay.style.display = 'flex';
+                    setTrainingStatus('Initializing Unified Æther Pipeline...', 0);
+                    startAnimation('Idle');
+
+                    try {
+                        const response = await fetch('http://localhost:3000/distill', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                                content,
+                                filename: file.name,
+                                params: {
+                                    prefix: paramPrefix.value,
+                                    corpusPath: paramCorpus.value,
+                                    oldModel: paramOldModel.value,
+                                    aetherEpochs: parseInt(phase1Epochs.value),
+                                    aetherLR: parseFloat(phase1LR.value),
+                                    aetherHidden: parseInt(document.getElementById('phase1-hidden').value),
+                                    aetherWindow: parseInt(document.getElementById('phase1-window').value),
+                                    basicDecoderEpochs: parseInt(phase12Epochs.value),
+                                    basicDecoderLR: parseFloat(phase12LR.value),
+                                    latentEpochs: parseInt(phase15Epochs.value),
+                                    decoderSamples: parseInt(phase2Samples.value),
+                                    decoderEpochs: parseInt(phase2Epochs.value),
+                                    decoderLR: parseFloat(phase2LR.value),
+                                    batchSizeSonnets: parseInt(phase3Batch.value),
+                                    batchEpochs: parseInt(phase3Epochs.value),
+                                    predictorLR: parseFloat(phase3LR.value),
+                                    textgenLR: parseFloat(phase35LR.value),
+                                    visionEnabled: document.getElementById('vision-pipeline-toggle').checked,
+                                    hangmanRounds: parseInt(document.getElementById('phase2-rounds').value)
+                                }
+                            })
+                        });
+
+                        const data = await response.json();
+
+                        if (data.success) {
+                            setTrainingStatus('Unified Merge Complete! ✨', 100);
+                            setTimeout(() => {
+                                trainingOverlay.style.display = 'none';
+                                stopAnimation();
+                                addMessage(`✨ Distillation successful! Your unified model "${paramPrefix.value}" is ready. Total Semantic Flow preserved through 7 phases!`, 'bot');
+                                addMessage(`Weight location: ${data.modelPath}`, 'bot');
+                            }, 2000);
+                        } else {
+                            trainingOverlay.style.display = 'none';
+                            stopAnimation();
+                            addMessage(`❌ Distillation failed: ${data.error}`, 'bot');
+                        }
+                    } catch (error) {
+                        trainingOverlay.style.display = 'none';
+                        stopAnimation();
+                        addMessage(`❌ Network error during distillation: ${error.message}`, 'bot');
+                    }
+                }
+
+                fileInput.value = '';
+            };
+            reader.readAsText(file);
+        });
+
+        // Autonomous Pipeline Handlers [NEW]
+        const startAutoBtn = document.getElementById('start-autonomous-btn');
+        const stopAutoBtn = document.getElementById('stop-autonomous-btn');
+        const autoStatus = document.getElementById('auto-status');
+        const autoStatusText = document.getElementById('auto-status-text');
+        const autoVisionFallback = document.getElementById('auto-vision-fallback');
+
+        startAutoBtn.addEventListener('click', async () => {
+            try {
+                const response = await fetch('http://localhost:3000/start-autonomous', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        noVision: !autoVisionFallback.checked,
+                        inputDir: document.getElementById('auto-input-dir').value,
+                        threshold: parseInt(document.getElementById('auto-merge-threshold').value),
+                        params: {
+                            aetherEpochs: parseInt(document.getElementById('phase1-epochs').value),
+                            aetherLR: parseFloat(document.getElementById('phase1-lr').value),
+                            aetherHidden: parseInt(document.getElementById('phase1-hidden').value),
+                            aetherWindow: parseInt(document.getElementById('phase1-window').value),
+                            basicDecoderEpochs: parseInt(document.getElementById('phase12-epochs').value),
+                            basicDecoderLR: parseFloat(document.getElementById('phase12-lr').value),
+                            latentEpochs: parseInt(document.getElementById('phase15-epochs').value),
+                            decoderSamples: parseInt(document.getElementById('phase2-samples').value),
+                            decoderEpochs: parseInt(document.getElementById('phase2-epochs').value),
+                            decoderLR: parseFloat(document.getElementById('phase2-lr').value),
+                            hangmanRounds: parseInt(document.getElementById('phase2-rounds').value),
+                            predictorEpochs: parseInt(document.getElementById('phase3-epochs').value),
+                            predictorLR: parseFloat(document.getElementById('phase3-lr').value),
+                            generationEpochs: parseInt(document.getElementById('phase35-epochs').value),
+                            generationLR: parseFloat(document.getElementById('phase35-lr').value)
+                        }
+                    })
+                });
+                const data = await response.json();
+                if (data.status === 'started') {
+                    startAutoBtn.style.display = 'none';
+                    stopAutoBtn.style.display = 'block';
+                    autoStatus.style.display = 'flex';
+                    autoStatusText.textContent = 'Autonomous Loop Active';
+                }
+            } catch (err) {
+                alert('Failed to start autonomous pipeline: ' + err.message);
+            }
+        });
+
+        stopAutoBtn.addEventListener('click', async () => {
+            try {
+                await fetch('http://localhost:3000/stop-autonomous', { method: 'POST' });
+                startAutoBtn.style.display = 'block';
+                stopAutoBtn.style.display = 'none';
+                autoStatus.style.display = 'none';
+            } catch (err) {
+                alert('Failed to stop autonomous pipeline: ' + err.message);
+            }
+        });
+
+        document.getElementById('finalize-auto-btn').addEventListener('click', async () => {
+            try {
+                const response = await fetch('http://localhost:3000/finalize-autonomous', { method: 'POST' });
+                const data = await response.json();
+                if (data.error) alert(data.error);
+                else {
+                    autoStatus.style.display = 'flex';
+                    autoStatusText.textContent = 'Finalizing Batch...';
+                }
+            } catch (err) {
+                alert('Finalize failed: ' + err.message);
+            }
+        });
+
+        document.getElementById('great-synthesis-btn').addEventListener('click', async () => {
+            try {
+                autoStatus.style.display = 'flex';
+                autoStatusText.textContent = 'Starting Great Synthesis...';
+                await fetch('http://localhost:3000/great-synthesis', { method: 'POST' });
+            } catch (err) {
+                alert('Synthesis failed: ' + err.message);
+            }
+        });
+
+        document.getElementById('test-vision-btn').addEventListener('click', async () => {
+            try {
+                autoStatus.style.display = 'flex';
+                autoStatusText.textContent = 'Initializing Vision Test...';
+                await fetch('http://localhost:3000/test-vision', { method: 'POST' });
+            } catch (err) {
+                alert('Vision test failed: ' + err.message);
+            }
+        });
+
+        // Check initial autonomous status
+        (async () => {
+            try {
+                const response = await fetch('http://localhost:3000/autonomous-status');
+                const data = await response.json();
+                if (data.active) {
+                    startAutoBtn.style.display = 'none';
+                    stopAutoBtn.style.display = 'block';
+                    autoStatus.style.display = 'flex';
+                    autoStatusText.textContent = 'Autonomous Loop Active';
+                }
+            } catch (e) { }
+        })();
+
+        mergeBtn.addEventListener('click', async () => {
+            const selectedModels = Array.from(document.querySelectorAll('.merge-checkbox:checked')).map(cb => cb.value);
+            if (selectedModels.length < 2) {
+                alert('Please select at least 2 models to synthesize.');
+                return;
+            }
+
+            trainingOverlay.style.display = 'flex';
+            setTrainingStatus('Detecting checkpoints for synthesis...', 0);
+            distillFilename.textContent = 'Synthesis Pipeline';
+            startAnimation('Synthesis');
+
+            try {
+                const response = await fetch('http://localhost:3000/merge', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        prefix: mergerPrefix.value,
+                        count: selectedModels.length,
+                        corpusPath: paramCorpus.value,
+                        params: { models: selectedModels }
+                    })
+                });
+
+                const data = await response.json();
+
+                if (data.success) {
+                    setTrainingStatus('Synthesis Complete! ✨', 100);
+                    setTimeout(() => {
+                        trainingOverlay.style.display = 'none';
+                        stopAnimation();
+                        addMessage(`✨ Synthesis successful! Created stable merged model: ${data.modelPath}`, 'bot');
+                    }, 2000);
+                } else {
+                    trainingOverlay.style.display = 'none';
+                    stopAnimation();
+                    addMessage(`❌ Synthesis failed: ${data.error}`, 'bot');
+                }
+            } catch (error) {
+                trainingOverlay.style.display = 'none';
+                stopAnimation();
+                addMessage(`❌ Network error during synthesis: ${error.message}`, 'bot');
+            }
+        });
+
+        function addMessage(content, role) {
+            const msgDiv = document.createElement('div');
+            msgDiv.className = `message ${role === 'user' ? 'user-message' : 'bot-message'}`;
+            msgDiv.textContent = content;
+            chatContainer.appendChild(msgDiv);
+            chatContainer.scrollTop = chatContainer.scrollHeight;
+        }
+
+        async function sendMessage() {
+            const text = userInput.value.trim();
+            if (!text) return;
+
+            addMessage(text, 'user');
+            messages.push({ role: 'user', content: text });
+            userInput.value = '';
+
+            sendBtn.disabled = true;
+            userInput.disabled = true;
+
+            try {
+                const chatParams = {
+                    maxTokens: parseInt(document.getElementById('chat-max-tokens').value),
+                    temperature: parseFloat(document.getElementById('chat-temp').value),
+                    topP: parseFloat(document.getElementById('chat-top-p').value),
+                    topK: parseInt(document.getElementById('chat-top-k').value),
+                    repetitionPenalty: parseFloat(document.getElementById('chat-rep-penalty').value),
+                    regenerative: document.getElementById('chat-regenerative').checked,
+                    regenCandidates: parseInt(document.getElementById('chat-regen-candidates').value),
+                    latentSteps: parseInt(document.getElementById('chat-latent-steps').value),
+                    latentAlpha: parseFloat(document.getElementById('chat-latent-alpha').value),
+                    grammarWeight: parseFloat(document.getElementById('chat-grammar-weight').value),
+                    structureWeight: parseFloat(document.getElementById('chat-structure-weight').value),
+                    latentWeight: parseFloat(document.getElementById('chat-latent-weight').value),
+                    visionEnabled: document.getElementById('vision-pipeline-toggle').checked,
+                    useProjectContext: document.getElementById('chat-project-context').checked
+                };
+
+                const response = await fetch('http://localhost:3000/chat', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        messages,
+                        aetherModel: chatModelSelect.value,
+                        params: chatParams
+                    })
+                });
+
+                const data = await response.json();
+                if (data.response) {
+                    addMessage(data.response, 'bot');
+                    messages.push({ role: 'assistant', content: data.response });
+                } else {
+                    addMessage('Error: ' + (data.error || 'Unknown error'), 'bot');
+                }
+            } catch (error) {
+                addMessage('Error: ' + error.message, 'bot');
+            } finally {
+                sendBtn.disabled = false;
+                userInput.disabled = false;
+                userInput.focus();
+            }
+        }
+
+        sendBtn.addEventListener('click', sendMessage);
+        userInput.addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') sendMessage();
+        });
+    </script>
+</body>
+
+</html>

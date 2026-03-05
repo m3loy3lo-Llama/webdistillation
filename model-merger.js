@@ -2,6 +2,8 @@
  * Æther Model Merger Utility
  * Purpose: Merges multiple checkpoints to retain semantic history and stabilize weights.
  * Handles vocabulary re-mapping to prevent ID collisions from restarted vocabularies.
+ * 
+ * SEQUENTIAL OOM-SAFE VERSION with CONFIG PROTECTION
  */
 
 import fs from 'fs/promises';
@@ -31,248 +33,430 @@ function getNormalizedVocab(ownVocab) {
 /**
  * Merges prior versions by averaging weights and semantic embeddings.
  * Supports Global Vocab Remapping to handle restarted vocabularies.
+ * SEQUENTIAL VERSION (Modified from Original)
  */
 export async function mergePriorVersions(checkpoints, options = { allowVocabExpansion: true }) {
-    const loadedCheckpoints = await Promise.all(
-        checkpoints.map(async (cp) => {
-            if (typeof cp === 'string') {
-                const data = await fs.readFile(cp, 'utf8');
-                return JSON.parse(data);
-            }
-            return cp;
-        })
-    );
+    if (checkpoints.length === 0) throw new Error("No checkpoints to merge");
 
-    if (loadedCheckpoints.length === 0) throw new Error("No checkpoints to merge");
+    console.log(`\n🔄 Starting Sequential Logic Merge of ${checkpoints.length} checkpoints...`);
 
-    // --- 1. Global Vocab Reconstruction ---
-    console.log("Reconstructing global vocabulary...");
+    // --- 1. Global Vocab Reconstruction (First Scan) ---
+    console.log("   Phase 1: Scanning Vocabularies...");
     const allWords = new Set();
-    const checkpointVocabs = loadedCheckpoints.map(cp => getNormalizedVocab(cp.ownVocab));
+    const checkpointVocabs = [];
+    let lastArchitecture = null;
+    let lastMetadata = null;
+    let lastCp = null;
 
-    for (const wordToId of checkpointVocabs) {
-        for (const word of wordToId.keys()) {
-            allWords.add(word);
+    // Scanning Pass
+    for (const cpPath of checkpoints) {
+        let cp;
+        if (typeof cpPath === 'string') {
+            try {
+                const data = await fs.readFile(cpPath, 'utf8');
+                cp = JSON.parse(data);
+            } catch (e) { console.warn("Failed to load", cpPath); continue; }
+        } else {
+            cp = cpPath;
         }
+
+        const vocabMap = getNormalizedVocab(cp.ownVocab);
+        checkpointVocabs.push(vocabMap);
+
+        for (const word of vocabMap.keys()) allWords.add(word);
+
+        lastArchitecture = cp.architecture;
+        lastMetadata = cp.metadata;
+        lastCp = cp; // Keep one for initialization
+
+        // Free memory unless it's the last one
+        if (cpPath !== checkpoints[checkpoints.length - 1]) {
+            cp = null;
+        }
+        if (global.gc) global.gc();
     }
 
-    const globalOwnVocab = {}; // Output format: { ID: Word }
-    const wordToGlobalId = new Map();
-    const sortedWords = Array.from(allWords).sort(); // Deterministic sorting
+    const sortedWords = Array.from(allWords).sort();
+    const globalVocabSize = sortedWords.length;
 
+    const globalOwnVocab = {};
+    const wordToGlobalId = new Map();
     sortedWords.forEach((word, idx) => {
         globalOwnVocab[idx] = word;
         wordToGlobalId.set(word, idx);
     });
 
-    const globalVocabSize = sortedWords.length;
-    console.log(`Unified vocabulary: ${globalVocabSize} words.`);
+    console.log(`   Unified vocabulary: ${globalVocabSize} words.`);
 
-    // Use the latest checkpoint as the template for architecture and metadata
-    const latest = loadedCheckpoints[loadedCheckpoints.length - 1];
+    // Extract keys from lastCp before we clear its weights in the merged object
+    const weightKeys = Object.keys(lastCp.weights || {});
+
+    // --- 2. Initialize Merged Structure ---
     const merged = {
-        ...JSON.parse(JSON.stringify(latest)),
+        ...JSON.parse(JSON.stringify(lastCp)),
         ownVocab: globalOwnVocab,
         architecture: {
-            ...latest.architecture,
+            ...lastArchitecture,
             vocabSize: globalVocabSize
         },
         metadata: {
-            ...latest.metadata,
+            ...lastMetadata,
             mergeDate: new Date().toISOString(),
-            versionsMerged: loadedCheckpoints.length,
-            method: "Global Vocab Remapping & Symmetric Averaging"
+            versionsMerged: checkpoints.length,
+            method: "Sequential Global Vocab Remapping"
         },
-        vocab: {} // To be rebuilt
+        vocab: {},
+        weights: {},
+        semanticEmbeddings: {}
     };
 
-    // --- 2. Rebuild GPT-to-Own Mapping (vocab) ---
-    console.log("Rebuilding GPT-to-Own mappings...");
-    const mergedGptMap = {};
-    for (let c = 0; c < loadedCheckpoints.length; c++) {
-        const cp = loadedCheckpoints[c];
-        if (cp.vocab && cp.ownVocab) {
-            const localWordToId = checkpointVocabs[c];
-            const localIdToWord = new Map(Object.entries(cp.ownVocab).map(([id, w]) => [parseInt(id), w]));
+    // Free lastCp references we don't need anymore, but keep architecture info
+    const lastWeights = lastCp.weights;
+    lastCp = null;
+    if (global.gc) global.gc();
 
-            Object.entries(cp.vocab).forEach(([gptId, localId]) => {
-                const word = localIdToWord.get(localId);
-                if (word) {
-                    const globalId = wordToGlobalId.get(word);
-                    if (globalId !== undefined) {
-                        mergedGptMap[gptId] = globalId;
+    // --- 3. Sequential Accumulation & Averaging ---
+    console.log("   Phase 2: Sequential Weighted Accumulation...");
+
+    // Total weight for normalization
+    let totalWeight = 0;
+    const checkpointWeights = [];
+
+    for (let i = 0; i < checkpoints.length; i++) {
+        // LINEAR WEIGHT: Newer versions get more weight
+        // i=0 (oldest) -> weight 1, i=count-1 (newest) -> weight count
+        const w = i + 1;
+        checkpointWeights.push(w);
+        totalWeight += w;
+    }
+
+    const hiddenSize = merged.architecture.tokenHiddenSize || 512;
+
+    // Initialize Accumulators
+    // { Key: { data: Float32Array, counts: Float32Array } }
+    const accumulators = {};
+    const embeddingDim = 960; // SmolLM2-360M dimensions
+
+    for (const key of weightKeys) {
+        if (key.includes('grammar') || key.includes('map') || key === 'structure_data') continue;
+
+        const isOutputLayer = key.includes('_2') || key.endsWith('W2') || key.endsWith('b2');
+        const isBias = key.startsWith('b_') || key.startsWith('b');
+        let size = 0;
+
+        // Try to get size from lastWeights if available
+        if (lastWeights && lastWeights[key]) {
+            const w = lastWeights[key];
+            if (isOutputLayer) {
+                if (isBias) size = globalVocabSize;
+                else size = hiddenSize * globalVocabSize;
+            } else {
+                size = w.length;
+            }
+        }
+
+        if (size === 0) continue;
+
+        accumulators[key] = {
+            data: new Float32Array(size).fill(0),
+            counts: new Float32Array(isOutputLayer ? (isBias ? size : size / hiddenSize) : 1).fill(0),
+            checkpointsIncluded: 0
+        };
+
+        if (!isOutputLayer) accumulators[key].counts[0] = 0;
+    }
+
+    // Accumulate Loop
+    for (let i = 0; i < checkpoints.length; i++) {
+        const cpPath = checkpoints[i];
+        const cpWeight = checkpointWeights[i]; // <--- Fixed definition
+        console.log(`      Merging ${i + 1}/${checkpoints.length} (${cpWeight}x weight)...`);
+
+        let cp;
+        try {
+            cp = JSON.parse(await fs.readFile(cpPath, 'utf8'));
+        } catch (e) { continue; }
+
+        const localVocabMap = checkpointVocabs[i];
+
+        for (const key of weightKeys) {
+            // Clean Architecture: Explicitly skip legacy NTP weights
+            if (key.includes('_token_')) continue;
+
+            if (!accumulators[key] || !cp.weights[key]) continue;
+
+            const acc = accumulators[key];
+            const w = cp.weights[key];
+            const isOutputLayer = key.includes('_2') || key.endsWith('W2') || key.endsWith('b2');
+            const isBias = key.startsWith('b_') || key.startsWith('b');
+
+            if (isOutputLayer) {
+                if (isBias) {
+                    const sourceVocabSize = w.length;
+                    localVocabMap.forEach((id, word) => {
+                        const gId = wordToGlobalId.get(word);
+                        if (gId !== undefined && id < sourceVocabSize) {
+                            const val = w[id];
+                            if (val !== undefined && !isNaN(val)) {
+                                acc.data[gId] += val * cpWeight;
+                                acc.counts[gId] += cpWeight;
+                            }
+                        }
+                    });
+                } else {
+                    // Robust vocabulary remapping: Infer source capacity from weight array
+                    const sourceVocabSize = (w.length / hiddenSize);
+                    localVocabMap.forEach((id, word) => {
+                        const gId = wordToGlobalId.get(word);
+                        // Ensure id is within bounds of the source weights
+                        if (gId !== undefined && id < sourceVocabSize) {
+                            for (let h = 0; h < hiddenSize; h++) {
+                                const val = w[h * sourceVocabSize + id];
+                                if (val !== undefined && !isNaN(val)) {
+                                    acc.data[h * globalVocabSize + gId] += val * cpWeight;
+                                }
+                            }
+                            acc.counts[gId] += cpWeight;
+                        }
+                    });
+                }
+            } else {
+                if (w.length === acc.data.length) {
+                    for (let k = 0; k < w.length; k++) acc.data[k] += w[k] * cpWeight;
+                    acc.counts[0] += cpWeight;
+                    acc.checkpointsIncluded++;
+                } else {
+                    console.warn(`      ⚠️  ${key} skipped in ${cpPath} due to size mismatch: ${w.length} vs ${acc.data.length}`);
+                }
+            }
+        }
+
+        // Semantic Embeddings
+        if (!accumulators['semantic']) {
+            accumulators['semantic'] = {
+                data: new Float32Array(globalVocabSize * embeddingDim).fill(0),
+                counts: new Float32Array(globalVocabSize).fill(0)
+            };
+        }
+
+        if (cp.semanticEmbeddings) {
+            localVocabMap.forEach((id, word) => {
+                const gId = wordToGlobalId.get(word);
+                const vec = cp.semanticEmbeddings[id];
+                if (gId !== undefined && vec) {
+                    const offset = gId * embeddingDim;
+                    for (let d = 0; d < embeddingDim; d++) {
+                        accumulators['semantic'].data[offset + d] += vec[d] * cpWeight;
                     }
+                    accumulators['semantic'].counts[gId] += cpWeight;
                 }
             });
         }
-    }
-    merged.vocab = mergedGptMap;
 
-    // --- 3. Merge & Average Weights ---
-    console.log("Merging weights with scattering...");
-    const weightKeys = Object.keys(latest.weights);
-    const hiddenSize = latest.architecture.tokenHiddenSize || 512;
+        // Vocab/GPT
+        const localRevMap = new Map();
+        localVocabMap.forEach((id, w) => localRevMap.set(id, w));
 
-    for (const key of weightKeys) {
-        if (key.includes('grammar') || key.includes('map')) {
-            merged.weights[key] = latest.weights[key];
-            continue;
+        if (cp.vocab) {
+            Object.entries(cp.vocab).forEach(([gptId, localId]) => {
+                const w = localRevMap.get(localId);
+                if (w) {
+                    const gId = wordToGlobalId.get(w);
+                    if (gId !== undefined) merged.vocab[gptId] = gId;
+                }
+            });
         }
 
-        const isOutputLayer = key.includes('_2'); // W_token_2, b_token_2, etc. (hidden -> vocab)
+        cp = null;
+        if (global.gc) global.gc();
+    }
+
+    // --- 4. Finalize ---
+    console.log("   Phase 3: Finalizing...");
+
+    // Weights
+    for (const key of weightKeys) {
+        if (!accumulators[key]) {
+            if (merged.weights[key]) continue;
+            continue;
+        }
+        const acc = accumulators[key];
+        const isOutputLayer = key.includes('_2');
         const isBias = key.startsWith('b_');
 
         if (isOutputLayer) {
-            // SCATTER MODE
-            if (isBias) {
-                const globalBias = new Float32Array(globalVocabSize).fill(0);
-                for (let gId = 0; gId < globalVocabSize; gId++) {
-                    const word = globalOwnVocab[gId];
-                    let sum = 0, count = 0;
-                    for (let c = 0; c < loadedCheckpoints.length; c++) {
-                        const localWordToId = checkpointVocabs[c];
-                        const localId = localWordToId.get(word);
-                        if (localId !== undefined && loadedCheckpoints[c].weights[key]) {
-                            sum += loadedCheckpoints[c].weights[key][localId];
-                            count++;
-                        }
-                    }
-                    globalBias[gId] = count > 0 ? sum / count : 0;
-                }
-                merged.weights[key] = Array.from(globalBias);
-            } else {
-                // W [hidden x vocab] -> col-major: col = id, row = hidden
-                const globalW = new Float32Array(hiddenSize * globalVocabSize).fill(0);
-                for (let gId = 0; gId < globalVocabSize; gId++) {
-                    const word = globalOwnVocab[gId];
-                    let count = 0;
-                    const accumulatedCol = new Float32Array(hiddenSize).fill(0);
-
-                    for (let c = 0; c < loadedCheckpoints.length; c++) {
-                        const localWordToId = checkpointVocabs[c];
-                        const localId = localWordToId.get(word);
-                        if (localId !== undefined && loadedCheckpoints[c].weights[key]) {
-                            const cpVocabSize = loadedCheckpoints[c].architecture.vocabSize || (loadedCheckpoints[c].weights[key].length / hiddenSize);
-                            for (let h = 0; h < hiddenSize; h++) {
-                                accumulatedCol[h] += loadedCheckpoints[c].weights[key][h * cpVocabSize + localId];
-                            }
-                            count++;
-                        }
-                    }
-                    if (count > 0) {
+            for (let gId = 0; gId < globalVocabSize; gId++) {
+                const count = acc.counts[gId];
+                if (count > 0) {
+                    if (isBias) {
+                        acc.data[gId] /= count;
+                    } else {
                         for (let h = 0; h < hiddenSize; h++) {
-                            globalW[h * globalVocabSize + gId] = accumulatedCol[h] / count;
+                            acc.data[h * globalVocabSize + gId] /= count;
                         }
                     }
                 }
-                merged.weights[key] = Array.from(globalW);
             }
         } else {
-            // STANDARD AVERAGE MODE (Input layers W1, b1)
-            const firstWeight = latest.weights[key];
-            if (Array.isArray(firstWeight)) {
-                const length = firstWeight.length;
-                const averaged = new Float32Array(length);
-                for (let i = 0; i < length; i++) {
-                    let sum = 0, count = 0;
-                    for (const cp of loadedCheckpoints) {
-                        if (cp.weights && cp.weights[key] && cp.weights[key][i] !== undefined) {
-                            sum += cp.weights[key][i];
-                            count++;
-                        }
-                    }
-                    averaged[i] = count > 0 ? sum / count : 0;
-                }
-                merged.weights[key] = Array.from(averaged);
+            const count = acc.counts[0];
+            if (count > 0) {
+                for (let k = 0; k < acc.data.length; k++) acc.data[k] /= count;
             }
+        }
+        merged.weights[key] = Array.from(acc.data);
+
+        // Memory Optimization: Clear accumulator data after transferring to merged
+        if (global.gc) {
+            acc.data = null;
+            acc.counts = null;
+            global.gc();
         }
     }
 
-    // --- 3. Merge & Average Semantic Embeddings ---
-    console.log("Merging semantic embeddings (string-aligned)...");
-    const globalEmbeddings = {};
+    // Semantics
+    const semAcc = accumulators['semantic'];
+    const finalSem = {};
     for (let gId = 0; gId < globalVocabSize; gId++) {
-        const word = globalOwnVocab[gId];
-        let sumVector = null;
-        let count = 0;
-
-        for (let c = 0; c < loadedCheckpoints.length; c++) {
-            const localWordToId = checkpointVocabs[c];
-            const localId = localWordToId.get(word);
-            const embed = loadedCheckpoints[c].semanticEmbeddings?.[localId];
-
-            if (embed && Array.isArray(embed)) {
-                if (!sumVector) sumVector = new Float32Array(embed.length);
-                for (let i = 0; i < embed.length; i++) sumVector[i] += embed[i];
-                count++;
-            }
-        }
-
-        if (sumVector && count > 0) {
-            for (let i = 0; i < sumVector.length; i++) sumVector[i] /= count;
-            globalEmbeddings[gId] = Array.from(sumVector);
+        const count = semAcc.counts[gId];
+        if (count > 0) {
+            const arr = new Float32Array(embeddingDim);
+            const offset = gId * embeddingDim;
+            for (let d = 0; d < embeddingDim; d++) arr[d] = semAcc.data[offset + d] / count;
+            finalSem[gId] = Array.from(arr);
         }
     }
-    merged.semanticEmbeddings = globalEmbeddings;
+    merged.semanticEmbeddings = finalSem;
+
+    // --- 5. Sanity Check ---
+    console.log("   Phase 4: Sanity Check...");
+    let zeroCount = 0;
+    let totalParams = 0;
+    for (const key in merged.weights) {
+        const w = merged.weights[key];
+        totalParams += w.length;
+        const isBias = key.startsWith('b_') || key.startsWith('b'); // <--- Fixed definition
+        for (let i = 0; i < w.length; i++) {
+            if (w[i] === 0) zeroCount++;
+            if (isNaN(w[i])) {
+                console.warn(`      ⚠️  Found NaN in weight: ${key}`);
+                w[i] = 0; // Emergency fix
+            }
+            // Bias clamping for stability (helps prevent "math salad")
+            if (isBias) {
+                w[i] = Math.max(-8, Math.min(8, w[i]));
+            }
+        }
+    }
+    const zeroPct = (zeroCount / totalParams) * 100;
+    console.log(`      Merge complete. Zero density: ${zeroPct.toFixed(2)}%`);
+    if (zeroPct > 90) console.warn("      ⚠️  WARNING: High zero density! Weights might not have merged correctly.");
 
     return merged;
 }
 
 /**
  * Generic merge for simple weight-based checkpoints (Latent, Grammar, etc.)
+ * Preserves config scalars from the first checkpoint, averages weight arrays.
  */
 export async function mergeSimpleCheckpoints(checkpoints) {
-    const loaded = await Promise.all(
-        checkpoints.map(async (cp) => {
-            if (typeof cp === 'string') {
-                try {
-                    const data = await fs.readFile(cp, 'utf8');
-                    return JSON.parse(data);
-                } catch (e) { return null; }
-            }
-            return cp;
-        })
-    );
+    if (checkpoints.length === 0) return null;
+    let accumulator = null;
+    let configTemplate = null; // Store config values from first checkpoint
+    let count = 0;
 
-    const valid = loaded.filter(cp => cp !== null);
-    if (valid.length === 0) return null;
+    for (const cpPath of checkpoints) {
+        let cp;
+        try {
+            cp = JSON.parse(await fs.readFile(cpPath, 'utf8'));
+        } catch (e) { continue; }
 
-    const template = valid[valid.length - 1];
-    const merged = JSON.parse(JSON.stringify(template));
-
-    const averageRecursive = (target, sources) => {
-        for (const key in target) {
-            if (key.toLowerCase().includes('id') || key.includes('wordToCluster') || key.includes('map')) {
-                continue;
-            }
-
-            if (typeof target[key] === 'number') {
-                let sum = 0, count = 0;
-                for (const s of sources) {
-                    if (typeof s[key] === 'number') {
-                        sum += s[key];
-                        count++;
-                    }
-                }
-                target[key] = count > 0 ? sum / count : (target[key] || 0);
-            } else if (Array.isArray(target[key])) {
-                const len = target[key].length;
-                for (let i = 0; i < len; i++) {
-                    let sum = 0, count = 0;
-                    for (const s of sources) {
-                        if (Array.isArray(s[key]) && s[key][i] !== undefined) {
-                            sum += s[key][i];
-                            count++;
-                        }
-                    }
-                    if (count > 0) target[key][i] = sum / count;
-                }
-            } else if (typeof target[key] === 'object' && target[key] !== null) {
-                averageRecursive(target[key], sources.map(s => s[key]).filter(s => s !== undefined));
-            }
+        if (!accumulator) {
+            accumulator = JSON.parse(JSON.stringify(cp));
+            configTemplate = extractConfigValues(cp); // Save config scalars
+            count = 1;
+        } else {
+            recursiveAdd(accumulator, cp);
+            count++;
         }
-    };
+        cp = null;
+        if (global.gc) global.gc();
+    }
 
-    averageRecursive(merged, valid);
-    return merged;
+    if (count > 1) {
+        recursiveDiv(accumulator, count);
+        // Restore config values from first checkpoint
+        if (configTemplate) {
+            restoreConfigValues(accumulator, configTemplate);
+        }
+    }
+    return accumulator;
+}
+
+/**
+ * Extract config scalars from checkpoint (to preserve them)
+ */
+function extractConfigValues(obj, path = '') {
+    const configs = {};
+    for (const key in obj) {
+        const fullPath = path ? `${path}.${key}` : key;
+        if (key === 'version' || key.includes('id') || key.includes('map')) {
+            configs[fullPath] = obj[key];
+        } else if (typeof obj[key] === 'number') {
+            configs[fullPath] = obj[key];
+        } else if (typeof obj[key] === 'object' && obj[key] !== null && !Array.isArray(obj[key])) {
+            Object.assign(configs, extractConfigValues(obj[key], fullPath));
+        }
+    }
+    return configs;
+}
+
+/**
+ * Restore config scalars from template
+ */
+function restoreConfigValues(obj, configs, path = '') {
+    for (const key in obj) {
+        const fullPath = path ? `${path}.${key}` : key;
+        if (fullPath in configs) {
+            obj[key] = configs[fullPath];
+        } else if (typeof obj[key] === 'object' && obj[key] !== null && !Array.isArray(obj[key])) {
+            restoreConfigValues(obj[key], configs, fullPath);
+        }
+    }
+}
+
+function recursiveAdd(target, source) {
+    for (const key in target) {
+        if (key.includes('id') || key.includes('word') || key.includes('map') || key === 'version') {
+            // UNION MAPS: Take value from Newer checkpoint if target doesn't have it
+            if (target[key] === undefined || target[key] === null) target[key] = source[key];
+            continue;
+        }
+
+        if (typeof target[key] === 'number' && typeof source[key] === 'number') {
+            target[key] += source[key];
+        }
+        else if (Array.isArray(target[key]) && Array.isArray(source[key])) {
+            // ONLY average if sizes match (likely weights)
+            if (target[key].length === source[key].length) {
+                for (let i = 0; i < target[key].length; i++) {
+                    if (typeof target[key][i] === 'number') target[key][i] += (source[key][i] || 0);
+                }
+            }
+        } else if (typeof target[key] === 'object' && target[key] !== null && source[key]) {
+            recursiveAdd(target[key], source[key]);
+        }
+    }
+}
+
+function recursiveDiv(target, count) {
+    for (const key in target) {
+        if (typeof target[key] === 'number') {
+            target[key] /= count; // Will be overwritten by template restoration
+        }
+        else if (Array.isArray(target[key])) {
+            for (let i = 0; i < target[key].length; i++) if (typeof target[key][i] === 'number') target[key][i] /= count;
+        } else if (typeof target[key] === 'object') {
+            if (!key.includes('metadata')) recursiveDiv(target[key], count);
+        }
+    }
 }
