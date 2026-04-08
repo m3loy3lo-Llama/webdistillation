@@ -10,7 +10,7 @@ import fs from 'fs/promises';
  * 3. We learn the transition probabilities between these groups.
  */
 class GrammarInductor {
-    constructor(numClusters = 64, embeddingDim = 1280) {
+    constructor(numClusters = 64, embeddingDim = 960) {
         this.numClusters = numClusters;
         this.embeddingDim = embeddingDim;
 
@@ -155,7 +155,7 @@ class GrammarInductor {
      * Get the probability distribution for the NEXT cluster given the CURRENT cluster
      */
     getNextClusterProbs(currentClusterId) {
-        if (!this.isInitialized || currentClusterId < 0 || currentClusterId >= this.numClusters) {
+        if (!this.isInitialized || currentClusterId === undefined || isNaN(currentClusterId) || currentClusterId < 0 || currentClusterId >= this.numClusters) {
             return new Float32Array(this.numClusters).fill(1.0 / this.numClusters); // Uniform fallback
         }
         return this.transitions[currentClusterId];
@@ -180,8 +180,13 @@ class GrammarInductor {
 
     async load(filepath) {
         const data = JSON.parse(await fs.readFile(filepath, 'utf8'));
-        this.numClusters = data.numClusters;
-        this.embeddingDim = data.embeddingDim;
+
+        // Infer numClusters from centroids if not present (happens with merged grammar files)
+        this.numClusters = data.numClusters || data.centroids?.length || 64;
+
+        // Infer embeddingDim from first centroid if not present
+        this.embeddingDim = data.embeddingDim || data.centroids?.[0]?.length || 960;
+
         this.centroids = data.centroids.map(c => new Float32Array(c));
         this.wordToCluster = new Map(Object.entries(data.wordToCluster).map(([k, v]) => [k, parseInt(v)]));
         this.transitions = data.transitions.map(row => new Float32Array(row));

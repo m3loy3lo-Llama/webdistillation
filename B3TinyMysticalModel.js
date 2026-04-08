@@ -11,12 +11,21 @@
 
 import fs from 'fs/promises';
 import path from 'path';
+import B3RotaryUtility from './B3RotaryUtility.js';
 
 class TinyMysticalModel {
-    constructor(inputSize = 1280, hiddenSize = 304) {
+    constructor(inputSize = 960, hiddenSize = 256, options = {}) {
         this.inputSize = inputSize;
         this.hiddenSize = hiddenSize;
         this.outputSize = inputSize; // Autoencoder-style
+        this.useRoPE = options.useRoPE || false;
+        this.numHeads = options.numHeads || 15;
+        this.headDim = inputSize / this.numHeads;
+
+        if (this.useRoPE) {
+            this.rotary = new B3RotaryUtility({ dim: this.headDim });
+            console.log('🌀 Rotary Positional Embeddings (RoPE) enabled for Student Model');
+        }
 
         // Initialize weights with Xavier/Glorot initialization
         this.W1 = this.xavierInit(this.inputSize, this.hiddenSize);
@@ -56,9 +65,16 @@ class TinyMysticalModel {
      * Forward pass through the network
      * Returns both output and hidden state (for backprop)
      */
-    forward(input) {
+    forward(input, pos = 0) {
         if (input.length !== this.inputSize) {
             throw new Error(`Input size mismatch: expected ${this.inputSize}, got ${input.length}`);
+        }
+
+        // Apply RoPE if enabled (treating input as a single token at position pos)
+        let processedInput = input;
+        if (this.useRoPE) {
+            processedInput = new Float32Array(input);
+            this.rotary.apply(processedInput, 1, this.numHeads);
         }
 
         // Layer 1: input @ W1 + b1, then ReLU
@@ -66,7 +82,7 @@ class TinyMysticalModel {
         for (let i = 0; i < this.hiddenSize; i++) {
             let sum = this.b1[i];
             for (let j = 0; j < this.inputSize; j++) {
-                sum += input[j] * this.W1[j * this.hiddenSize + i];
+                sum += processedInput[j] * this.W1[j * this.hiddenSize + i];
             }
             hidden[i] = Math.max(0, sum); // ReLU activation
         }
@@ -81,12 +97,11 @@ class TinyMysticalModel {
             output[i] = sum; // Linear output
         }
 
-        return { output, hidden, input };
+        return { output, hidden, input: processedInput, originalInput: input };
     }
 
     /**
      * Backward pass: compute gradients via backpropagation
-     * This is REAL gradient descent, not fake!
      */
     backward(forward_result, target, learningRate) {
         const { output, hidden, input } = forward_result;
@@ -229,11 +244,13 @@ class TinyMysticalModel {
      */
     async save(filepath) {
         const modelData = {
-            version: '1.0',
+            version: '1.1',
             architecture: {
                 inputSize: this.inputSize,
                 hiddenSize: this.hiddenSize,
-                outputSize: this.outputSize
+                outputSize: this.outputSize,
+                useRoPE: this.useRoPE,
+                numHeads: this.numHeads
             },
             weights: {
                 W1: Array.from(this.W1),
@@ -264,7 +281,13 @@ class TinyMysticalModel {
 
         this.inputSize = modelData.architecture.inputSize;
         this.hiddenSize = modelData.architecture.hiddenSize;
-        this.outputSize = modelData.architecture.outputSize;
+        this.outputSize = modelData.architecture.outputSize || this.inputSize;
+        this.useRoPE = modelData.architecture.useRoPE || false;
+        this.numHeads = modelData.architecture.numHeads || 15;
+
+        if (this.useRoPE) {
+            this.rotary = new B3RotaryUtility({ dim: this.inputSize / this.numHeads });
+        }
 
         this.W1 = new Float32Array(modelData.weights.W1);
         this.b1 = new Float32Array(modelData.weights.b1);
@@ -276,7 +299,7 @@ class TinyMysticalModel {
 
         console.log(`📂 Loaded tiny mystical model from ${filepath}`);
         console.log(`   Trained: ${modelData.metadata?.trained || 'unknown'}`);
-        console.log(`   Parameters: ${this.countParams().toLocaleString()}`);
+        console.log(`   RoPE: ${this.useRoPE ? 'Enabled' : 'Disabled'}`);
     }
 
     countParams() {

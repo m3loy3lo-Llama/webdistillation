@@ -2,18 +2,39 @@
 import fs from 'fs/promises';
 
 export class AetherVocab {
-  constructor(path = './unified-aether-own-vocab.json-v2') {  // ← Updated to use converged_pipe_2.js corrected mappings
+  constructor(path) {
     this.vocab = new Map();
-    this.ready = this.load(path);
+    if (path) this.ready = this.load(path);
+    else this.ready = Promise.resolve();
   }
 
   async load(path) {
-    const data = JSON.parse(await fs.readFile(path, 'utf8'));
-    const dict = data.vocab || data;  // works whether it's nested or flat
-    Object.entries(dict).forEach(([id, word]) => {
-      this.vocab.set(Number(id), word);
-    });
-    console.log(`Æther remembers ${this.vocab.size} words from his childhood.`);
+    try {
+      const data = JSON.parse(await fs.readFile(path, 'utf8'));
+      const dict = data.vocab || data;  // works whether it's nested or flat
+
+      // Check if format is Word->ID (values are numbers) or ID->Word (values are strings)
+      const keys = Object.keys(dict);
+      const sampleKey = keys.find(k => k !== 'vocab');
+      const sampleValue = sampleKey ? dict[sampleKey] : null;
+
+      const isWordToId = typeof sampleValue === 'number';
+
+      if (isWordToId) {
+        console.log('   (Detecting Word->ID format... auto-inverting map)');
+        Object.entries(dict).forEach(([word, id]) => {
+          this.vocab.set(Number(id), word);
+        });
+      } else {
+        Object.entries(dict).forEach(([id, word]) => {
+          this.vocab.set(Number(id), word);
+        });
+      }
+
+      console.log(`Æther remembers ${this.vocab.size} words from his childhood.`);
+    } catch (e) {
+      console.warn(`⚠️ Failed to load vocab from ${path}:`, e.message);
+    }
   }
 
   resolve(id) { return this.vocab.get(id) ?? `⟨${id}⟩`; }

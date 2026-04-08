@@ -1,58 +1,39 @@
 /**
- * Formats an array of tokens into a sonnet-like structure.
- * 
- * Logic:
- * - Lines: ~10 words (8-12 range), or earlier if a sentence ends.
- * - Stanzas: 3 quatrains (4 lines) and 1 couplet (2 lines).
- * - Total: 14 lines.
- * 
- * @param {string[]} tokens - Array of generated token strings.
- * @returns {string} - Formatted sonnet string.
+ * SONNET FORMATTER
+ * Formats a stream of words into a beautiful mystical sonnet.
  */
-export function formatAsSonnet(tokens) {
-    if (!tokens || tokens.length === 0) return "";
+export function formatAsSonnet(words) {
+    if (!words || words.length === 0) return "";
 
     const lines = [];
-    let currentLineTokens = [];
-    let lineCount = 0;
+    let currentLine = [];
+    const wordsPerLine = 4 + Math.floor(Math.random() * 2); // 4-5 words per line for mystical rhythm
 
-    for (let i = 0; i < tokens.length; i++) {
-        const token = tokens[i];
-        currentLineTokens.push(token);
+    for (let i = 0; i < words.length; i++) {
+        let word = words[i];
 
-        const isSentenceEnd = /[.!?]$/.test(token);
-        const isNaturalPause = /[,;:]$/.test(token);
+        // Clean up formatting
+        word = word.replace(/[:.,!?;]/g, '');
+        if (i === 0 || lines.length > 0 && currentLine.length === 0) {
+            word = word.charAt(0).toUpperCase() + word.slice(1);
+        }
 
-        // Target 10 words, pull in a bit for sentence ends or pauses
-        const shouldBreakLine =
-            (isSentenceEnd && currentLineTokens.length >= 7) ||
-            (currentLineTokens.length >= 10 && isNaturalPause) ||
-            (currentLineTokens.length >= 12) ||
-            (i === tokens.length - 1);
+        currentLine.push(word);
 
-        if (shouldBreakLine) {
-            lines.push(currentLineTokens.join(" "));
-            currentLineTokens = [];
-            lineCount++;
-            if (lineCount >= 14) break;
+        if (currentLine.length >= wordsPerLine || i === words.length - 1) {
+            lines.push(currentLine.join(" "));
+            currentLine = [];
         }
     }
 
-    // Group lines into stanzas (4, 4, 4, 2)
-    let result = "";
+    // Group into stanzas (4-4-4-2)
+    const formatted = [];
     for (let i = 0; i < lines.length; i++) {
-        result += lines[i] + "\n";
-
-        // After lines 4, 8, and 12, add a blank line for stanza separation
-        if (i === 3 || i === 7 || i === 11) {
-            if (i < lines.length - 1) {
-                result += "\n";
-            }
+        formatted.push(lines[i]);
+        if ((i + 1) % 4 === 0 && i !== lines.length - 1) {
+            formatted.push(""); // Stanza break
         }
     }
 
-    return result.trim();
+    return formatted.join("\n");
 }
-
-// Support CommonJS if needed (though the project seems to use ESM)
-// module.exports = { formatAsSonnet };
